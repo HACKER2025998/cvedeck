@@ -139,6 +139,8 @@ done
 
 $SUDO install -Dm644 "$REPO_DIR/assets/io.github.hacker2025998.$APP.desktop" \
   "$APP_DIR/io.github.hacker2025998.$APP.desktop"
+# Absolute Exec path: app launchers often run with a PATH that lacks ~/.local/bin.
+$SUDO sed -i "s|^Exec=.*|Exec=$BIN_DIR/$BIN_NAME|" "$APP_DIR/io.github.hacker2025998.$APP.desktop"
 
 command -v update-desktop-database >/dev/null && $SUDO update-desktop-database "$APP_DIR" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null && $SUDO gtk-update-icon-cache -q "$ICON_ROOT" 2>/dev/null || true
