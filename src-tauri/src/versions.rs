@@ -18,6 +18,8 @@ pub struct Ver(Vec<Seg>);
 enum Seg {
     N(u64),
     S(String),
+    /// OpenSSL letter release ("1.0.2a"): a fix release that sorts after its base.
+    P(String),
 }
 
 impl Ver {
@@ -50,6 +52,32 @@ impl Ver {
         flush(&mut cur, num, &mut out);
         Ver(out)
     }
+
+    /// OpenSSL's 0.9.x-1.1.1 series number fix releases with letters after the
+    /// patch number: 1.0.2 < 1.0.2a < ... < 1.0.2z < 1.0.2za. After trimming
+    /// whitespace and leading 'v'/'V', a string of exactly three dot-separated
+    /// ASCII-digit numbers followed by one or two lowercase ASCII letters has its
+    /// letters read as a letter release. The major version is not checked.
+    pub fn parse_openssl(s: &str) -> Ver {
+        let mut v = Ver::parse(s);
+        let t = s.trim().trim_start_matches(['v', 'V']);
+        let letters = t
+            .bytes()
+            .rev()
+            .take_while(|b| b.is_ascii_lowercase())
+            .count();
+        let num = &t[..t.len() - letters];
+        let three_numbers = num.split('.').count() == 3
+            && num
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if (1..=2).contains(&letters) && three_numbers {
+            if let Some(Seg::S(x)) = v.0.pop() {
+                v.0.push(Seg::P(x));
+            }
+        }
+        v
+    }
 }
 
 impl Ord for Ver {
@@ -68,6 +96,11 @@ impl Ord for Ver {
                 (Some(Seg::S(x)), Some(Seg::S(y))) => x.cmp(y),
                 (Some(Seg::N(_)), Some(Seg::S(_))) => Ordering::Greater,
                 (Some(Seg::S(_)), Some(Seg::N(_))) => Ordering::Less,
+                (Some(Seg::P(x)), Some(Seg::P(y))) => x.cmp(y),
+                (Some(Seg::P(_)), Some(Seg::N(_))) => Ordering::Less,
+                (Some(Seg::N(_)), Some(Seg::P(_))) => Ordering::Greater,
+                (Some(Seg::P(_)), Some(Seg::S(_))) => Ordering::Greater,
+                (Some(Seg::S(_)), Some(Seg::P(_))) => Ordering::Less,
             };
             if c != Ordering::Equal {
                 return c;
@@ -132,6 +165,8 @@ pub struct ProductIndex {
     pub vuln_ids: Vec<String>,
     matches: Vec<Match>,
     pub versions: Vec<(String, Ver)>,
+    /// Version parser for this product (OpenSSL letter releases need their own).
+    parse: fn(&str) -> Ver,
 }
 
 /// Load every CPE match for a product.
@@ -140,6 +175,11 @@ pub fn load(conn: &Connection, vendor: &str, product: &str) -> Result<ProductInd
         "SELECT vuln_id, version, v_start, start_incl, v_end, end_incl FROM cpe_match
          WHERE vendor = ?1 AND product = ?2",
     )?;
+    let parse: fn(&str) -> Ver = if vendor == "openssl" && product == "openssl" {
+        Ver::parse_openssl
+    } else {
+        Ver::parse
+    };
     let mut ids: Vec<String> = Vec::new();
     let mut pos: HashMap<String, usize> = HashMap::new();
     let mut matches = Vec::new();
@@ -168,20 +208,20 @@ pub fn load(conn: &Connection, vendor: &str, product: &str) -> Result<ProductInd
         }
         matches.push(Match {
             vuln: idx,
-            exact: if wild(&version) { None } else { Some(Ver::parse(&version)) },
-            start: if vs.is_empty() { None } else { Some((Ver::parse(&vs), si != 0)) },
-            end: if ve.is_empty() { None } else { Some((Ver::parse(&ve), ei != 0)) },
+            exact: if wild(&version) { None } else { Some(parse(&version)) },
+            start: if vs.is_empty() { None } else { Some((parse(&vs), si != 0)) },
+            end: if ve.is_empty() { None } else { Some((parse(&ve), ei != 0)) },
         });
     }
-    let mut versions: Vec<(String, Ver)> = seen_versions.into_iter().map(|v| { let p = Ver::parse(&v); (v, p) }).collect();
+    let mut versions: Vec<(String, Ver)> = seen_versions.into_iter().map(|v| { let p = parse(&v); (v, p) }).collect();
     versions.sort_by(|a, b| b.1.cmp(&a.1));
     versions.dedup_by(|a, b| a.1 == b.1);
-    Ok(ProductIndex { vuln_ids: ids, matches, versions })
+    Ok(ProductIndex { vuln_ids: ids, matches, versions, parse })
 }
 
 impl ProductIndex {
     pub fn affecting(&self, version: &str) -> Vec<String> {
-        let v = Ver::parse(version);
+        let v = (self.parse)(version);
         let mut hit = vec![false; self.vuln_ids.len()];
         for m in &self.matches {
             if !hit[m.vuln] && m.hits(&v) {
@@ -322,5 +362,191 @@ mod tests {
         assert!(m.hits(&Ver::parse("8.1.13")));
         assert!(!m.hits(&Ver::parse("8.1.14")));
         assert!(!m.hits(&Ver::parse("8.0.30")));
+    }
+}
+#[cfg(test)]
+mod openssl_letter_releases {
+    use super::*;
+
+    const CVE: &str = "CVE-TEST";
+    /// OpenSSL's affected ranges for CVE-2023-0286, as published by OpenSSL (CNA)
+    /// in the CVE record: https://github.com/CVEProject/cvelistV5/blob/main/cves/2023/0xxx/CVE-2023-0286.json
+    const CVE_2023_0286: &[(&str, bool, &str, bool)] = &[
+        ("1.0.2", true, "1.0.2zg", false),
+        ("1.1.1", true, "1.1.1t", false),
+        ("3.0.0", true, "3.0.8", false),
+    ];
+
+    /// Index one product whose cpe_match rows are wildcard versions with the given bounds.
+    fn index(vendor: &str, product: &str, ranges: &[(&str, bool, &str, bool)]) -> ProductIndex {
+        // HARNESS-BEGIN
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cpe_match (vuln_id TEXT NOT NULL, part TEXT NOT NULL, vendor TEXT NOT NULL,
+             product TEXT NOT NULL, version TEXT NOT NULL, v_start TEXT NOT NULL DEFAULT '',
+             start_incl INTEGER NOT NULL DEFAULT 1, v_end TEXT NOT NULL DEFAULT '', end_incl INTEGER NOT NULL DEFAULT 0);",
+        )
+        .unwrap();
+        for (s, si, e, ei) in ranges {
+            conn.execute(
+                "INSERT INTO cpe_match VALUES (?1, 'a', ?2, ?3, '*', ?4, ?5, ?6, ?7)",
+                params![CVE, vendor, product, s, *si as i64, e, *ei as i64],
+            )
+            .unwrap();
+        }
+        load(&conn, vendor, product).unwrap()
+        // HARNESS-END
+    }
+
+    fn affected(idx: &ProductIndex, v: &str) -> bool {
+        idx.affecting(v).iter().any(|i| i == CVE)
+    }
+
+    #[test]
+    fn letter_releases_sort_after_their_base() {
+        // "hi is later than lo" <=> hi falls in the open range (lo, unbounded) and lo does not.
+        for (lo, hi) in [
+            ("1.0.2", "1.0.2a"),
+            ("1.0.2a", "1.0.2b"),
+            ("1.0.2y", "1.0.2z"),
+            ("1.0.2z", "1.0.2za"),
+            ("1.0.2za", "1.0.2zb"),
+            ("1.1.1s", "1.1.1t"),
+            ("1.0.2zg", "1.0.3"),
+            ("1.1.1w", "3.0.0"),
+        ] {
+            // Checked from both sides: a start-exclusive and an end-inclusive range.
+            let after = index("openssl", "openssl", &[(lo, false, "", false)]);
+            assert!(
+                affected(&after, hi) && !affected(&after, lo),
+                "{lo} < {hi} (start-exclusive)"
+            );
+            let upto = index("openssl", "openssl", &[("", true, lo, true)]);
+            assert!(
+                affected(&upto, lo) && !affected(&upto, hi),
+                "{lo} < {hi} (end-inclusive)"
+            );
+        }
+    }
+
+    #[test]
+    fn cve_2023_0286_affects_published_releases_in_range() {
+        let idx = index("openssl", "openssl", CVE_2023_0286);
+        for v in [
+            "1.0.2", "1.0.2a", "1.0.2k", "1.0.2u", "1.1.1", "1.1.1a", "1.1.1k", "1.1.1s", "3.0.0",
+            "3.0.7",
+        ] {
+            assert!(affected(&idx, v), "{v} should be affected");
+        }
+    }
+
+    #[test]
+    fn cve_2023_0286_spares_fixed_and_unaffected_releases() {
+        let idx = index("openssl", "openssl", CVE_2023_0286);
+        for v in [
+            "1.1.1t",
+            "1.1.1u",
+            "1.1.1w",
+            "3.0.8",
+            "3.0.22",
+            "1.0.1u",
+            "1.1.0l",
+            "3.0.0-alpha1",
+            "3.0.0-beta2",
+        ] {
+            assert!(!affected(&idx, v), "{v} should not be affected");
+        }
+    }
+
+    #[test]
+    fn letter_release_range_boundaries() {
+        let excl = index("openssl", "openssl", &[("1.0.2a", false, "1.0.2f", false)]);
+        assert!(
+            !affected(&excl, "1.0.2a") && affected(&excl, "1.0.2b") && !affected(&excl, "1.0.2f")
+        );
+        let incl = index("openssl", "openssl", &[("1.1.1", true, "1.1.1t", true)]);
+        assert!(affected(&incl, "1.1.1t") && !affected(&incl, "1.1.1u"));
+        let z = index("openssl", "openssl", &[("1.0.2z", true, "1.0.2zb", false)]);
+        assert!(
+            !affected(&z, "1.0.2y")
+                && affected(&z, "1.0.2z")
+                && affected(&z, "1.0.2za")
+                && !affected(&z, "1.0.2zb")
+        );
+    }
+
+    #[test]
+    fn other_products_keep_existing_ordering() {
+        // Attached suffixes outside OpenSSL stay pre-releases, as before this change.
+        let pre = index("example", "product", &[("", true, "1.0", false)]);
+        assert!(affected(&pre, "1.0b") && affected(&pre, "1.0-rc1"));
+        let three = index("example", "product", &[("2.4.1", true, "3.0", false)]);
+        assert!(!affected(&three, "2.4.1a"));
+        let shaped = index("example", "product", CVE_2023_0286);
+        assert!(!affected(&shaped, "1.0.2u") && !affected(&shaped, "1.1.1k"));
+    }
+
+    #[test]
+    fn letter_rule_is_limited_to_openssl_three_number_versions() {
+        // Scope of this change: only the openssl:openssl product, and only X.Y.Z plus 1-2 letters.
+        let other_product = index("openssl", "fips_object_module", CVE_2023_0286);
+        assert!(
+            !affected(&other_product, "1.0.2u"),
+            "other OpenSSL-vendor products keep the generic order"
+        );
+        let two_numbers = index("openssl", "openssl", &[("", true, "1.0", false)]);
+        assert!(
+            affected(&two_numbers, "1.0b"),
+            "1.0b is not a three-number letter release"
+        );
+    }
+}
+
+#[cfg(test)]
+mod openssl_ordering_invariants {
+    use super::*;
+    use std::cmp::Ordering;
+
+    /// Expected OpenSSL order, oldest first (pre-releases before their release, letters after their base).
+    const ORDERED: [&str; 16] = [
+        "1.0.1u",
+        "1.0.2",
+        "1.0.2a",
+        "1.0.2b",
+        "1.0.2y",
+        "1.0.2z",
+        "1.0.2za",
+        "1.0.2zb",
+        "1.0.2zg",
+        "1.0.2.1",
+        "1.0.3",
+        "1.1.1",
+        "1.1.1t",
+        "3.0.0-alpha1",
+        "3.0.0-beta2",
+        "3.0.0",
+    ];
+
+    #[test]
+    fn openssl_parser_orders_releases_and_stays_consistent() {
+        let v: Vec<Ver> = ORDERED.iter().map(|s| Ver::parse_openssl(s)).collect();
+        for i in 0..v.len() {
+            for j in 0..v.len() {
+                assert_eq!(
+                    v[i].cmp(&v[j]),
+                    i.cmp(&j),
+                    "{} vs {}",
+                    ORDERED[i],
+                    ORDERED[j]
+                );
+                assert_eq!(
+                    v[i].cmp(&v[j]) == Ordering::Equal,
+                    v[i] == v[j],
+                    "Ord/Eq agree: {} vs {}",
+                    ORDERED[i],
+                    ORDERED[j]
+                );
+            }
+        }
     }
 }
