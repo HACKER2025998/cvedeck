@@ -5,6 +5,7 @@ import { html, icon, invoke, listen, $, $$, go, openUrl, parseHash } from "./cor
 const KEY = "cvedeck-chat";
 let msgs = JSON.parse(sessionStorage.getItem(KEY) || "[]");
 let busy = false;
+let providerName = "Claude";
 
 const save = () => sessionStorage.setItem(KEY, JSON.stringify(msgs.slice(-40)));
 const STEP = {
@@ -42,7 +43,7 @@ function render() {
     box.innerHTML = String(html`<div class="ask-empty">
       <div class="ask-logo">${icon("lucide:sparkles", "l")}</div>
       <b>Ask anything about vulnerabilities</b>
-      <p>Answers come from your local library — NVD, KEV, exploits, ATT&CK, labs — looked up live by Claude.</p>
+      <p>Answers come from your local library — NVD, KEV, exploits, ATT&CK, labs — looked up live by ${providerName}.</p>
       <div class="ask-sugg">${suggestions().map((s) => html`<button data-s="${s}">${s}</button>`)}</div></div>`);
     return;
   }
@@ -84,7 +85,7 @@ export function initAsk() {
   const panel = document.createElement("aside");
   panel.className = "ask";
   panel.innerHTML = String(html`
-    <div class="ask-h">${icon("lucide:sparkles")}<b>Ask CVEDeck</b><span class="faint">Claude</span><span class="grow"></span>
+    <div class="ask-h">${icon("lucide:sparkles")}<b>Ask CVEDeck</b><span class="faint" id="ask-prov">Claude</span><span class="grow"></span>
       <button class="ibtn" id="ask-new" title="New conversation">${icon("lucide:square-pen")}</button>
       <button class="ibtn" id="ask-x" title="Close (Ctrl+J)">${icon("lucide:x")}</button></div>
     <div class="ask-log" id="ask-log"></div>
@@ -110,6 +111,11 @@ export function initAsk() {
   });
   window.addEventListener("hashchange", () => { if (!msgs.length) render(); });
   document.addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "j") { e.preventDefault(); toggleAsk(); } });
+  invoke("get_settings").then((s) => {
+    providerName = s.ai_provider === "custom" ? "local model" : s.ai_provider === "openai" ? "OpenAI" : s.ai_provider === "gemini" ? "Gemini" : "Claude";
+    const b = $("#ask-prov"); if (b) b.textContent = providerName;
+    if (!msgs.length) render();
+  }).catch(() => {});
 }
 
 /** Open the panel and ask a question right away. */
