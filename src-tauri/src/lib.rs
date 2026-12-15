@@ -36,6 +36,10 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 // ---------------------------------------------------------------------------
 // Catalog
+//
+// Every command that touches SQLite is `async`: Tauri runs async commands on
+// the tokio runtime, so heavy queries never block the GTK main thread — a sync
+// command here would freeze the UI and trigger the "is not responding" dialog.
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -62,7 +66,7 @@ fn persisted<T: Serialize + serde::de::DeserializeOwned>(conn: &Connection, key:
 }
 
 #[tauri::command]
-fn categories(state: State<'_, AppState>) -> Res<Vec<CategoryView>> {
+async fn categories(state: State<'_, AppState>) -> Res<Vec<CategoryView>> {
     let conn = state.db.lock().map_err(err)?;
     let counts: std::collections::HashMap<String, (i64, i64)> = persisted(&conn, "category_counts", || db::category_counts(&conn))
         .map_err(err)?
@@ -121,7 +125,7 @@ const HOME_CATEGORIES: &[&str] = &[
 ];
 
 #[tauri::command]
-fn home(state: State<'_, AppState>) -> Res<Value> {
+async fn home(state: State<'_, AppState>) -> Res<Value> {
     let cached = state.home_cache.lock().map_err(err)?.clone();
     let conn = state.db.lock().map_err(err)?;
     let history = db::cards(&conn, "JOIN history h ON h.vuln_id = v.id ORDER BY h.seen DESC LIMIT 8", &[]).unwrap_or_default();
@@ -191,14 +195,14 @@ fn home_compute(conn: &Connection) -> anyhow::Result<Value> {
 }
 
 #[tauri::command]
-fn list(state: State<'_, AppState>, filters: Filters, offset: i64, limit: i64) -> Res<Value> {
+async fn list(state: State<'_, AppState>, filters: Filters, offset: i64, limit: i64) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let (rows, total) = db::list(&conn, &filters, offset, limit.clamp(1, 500)).map_err(err)?;
     Ok(json!({ "rows": rows, "total": total }))
 }
 
 #[tauri::command]
-fn category(state: State<'_, AppState>, slug: String) -> Res<Value> {
+async fn category(state: State<'_, AppState>, slug: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let Some(c) = taxonomy::categories().iter().find(|c| c.slug == slug) else {
         return Err(format!("Unknown category {slug}"));
@@ -236,7 +240,7 @@ fn category(state: State<'_, AppState>, slug: String) -> Res<Value> {
 }
 
 #[tauri::command]
-fn search(state: State<'_, AppState>, query: String, filters: Filters, limit: i64) -> Res<Vec<Card>> {
+async fn search(state: State<'_, AppState>, query: String, filters: Filters, limit: i64) -> Res<Vec<Card>> {
     let conn = state.db.lock().map_err(err)?;
     db::search(&conn, &query, &filters, limit.clamp(1, 500)).map_err(err)
 }
@@ -246,7 +250,7 @@ fn search(state: State<'_, AppState>, query: String, filters: Filters, limit: i6
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn products(state: State<'_, AppState>, query: String, limit: i64) -> Res<Vec<Value>> {
+async fn products(state: State<'_, AppState>, query: String, limit: i64) -> Res<Vec<Value>> {
     let conn = state.db.lock().map_err(err)?;
     let q = query.trim().to_lowercase().replace(' ', "_");
     let mut st = conn
@@ -268,7 +272,7 @@ fn products(state: State<'_, AppState>, query: String, limit: i64) -> Res<Vec<Va
 }
 
 #[tauri::command]
-fn product(state: State<'_, AppState>, vendor: String, product: String) -> Res<Value> {
+async fn product(state: State<'_, AppState>, vendor: String, product: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let idx = versions::load(&conn, &vendor, &product).map_err(err)?;
     let table = idx.table(&conn, 600).map_err(err)?;
@@ -293,7 +297,7 @@ fn product(state: State<'_, AppState>, vendor: String, product: String) -> Res<V
 }
 
 #[tauri::command]
-fn product_version(state: State<'_, AppState>, vendor: String, product: String, version: String, filters: Filters) -> Res<Vec<Card>> {
+async fn product_version(state: State<'_, AppState>, vendor: String, product: String, version: String, filters: Filters) -> Res<Vec<Card>> {
     let conn = state.db.lock().map_err(err)?;
     let idx = versions::load(&conn, &vendor, &product).map_err(err)?;
     let ids = idx.affecting(&version);
@@ -320,7 +324,7 @@ fn product_version(state: State<'_, AppState>, vendor: String, product: String, 
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn vuln(state: State<'_, AppState>, id: String) -> Res<Value> {
+async fn vuln(state: State<'_, AppState>, id: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let Some(full) = db::vuln_full(&conn, &id).map_err(err)? else {
         return Err(format!("{id} is not in the local database yet"));
@@ -489,19 +493,19 @@ async fn source_code(state: State<'_, AppState>, url: String) -> Res<String> {
 }
 
 #[tauri::command]
-fn save_note(state: State<'_, AppState>, id: String, body: String) -> Res<()> {
+async fn save_note(state: State<'_, AppState>, id: String, body: String) -> Res<()> {
     let conn = state.db.lock().map_err(err)?;
     db::save_note(&conn, &id, &body).map_err(err)
 }
 
 #[tauri::command]
-fn toggle_saved(state: State<'_, AppState>, id: String) -> Res<bool> {
+async fn toggle_saved(state: State<'_, AppState>, id: String) -> Res<bool> {
     let conn = state.db.lock().map_err(err)?;
     db::toggle_saved(&conn, &id).map_err(err)
 }
 
 #[tauri::command]
-fn library(state: State<'_, AppState>) -> Res<Value> {
+async fn library(state: State<'_, AppState>) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let saved = db::cards(&conn, "JOIN saved s ON s.vuln_id = v.id ORDER BY s.added DESC LIMIT 1000", &[]).map_err(err)?;
     let history = db::cards(&conn, "JOIN history h ON h.vuln_id = v.id ORDER BY h.seen DESC LIMIT 200", &[]).map_err(err)?;
@@ -510,9 +514,11 @@ fn library(state: State<'_, AppState>) -> Res<Value> {
 }
 
 #[tauri::command]
-fn stats(state: State<'_, AppState>) -> Res<db::Stats> {
+async fn stats(state: State<'_, AppState>) -> Res<db::Stats> {
     let conn = state.db.lock().map_err(err)?;
-    db::stats(&conn).map_err(err)
+    // The 12 full-table COUNTs are expensive; cache them per sync so the
+    // 60-second UI refresh reads the cache instead of re-counting.
+    persisted(&conn, "stats", || db::stats(&conn)).map_err(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -577,7 +583,7 @@ fn sync_cancel(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn sync_status(state: State<'_, AppState>) -> Res<sync::Status> {
+async fn sync_status(state: State<'_, AppState>) -> Res<sync::Status> {
     Ok(state.sync.lock().map_err(err)?.clone())
 }
 
@@ -603,7 +609,7 @@ struct SettingsView {
 }
 
 #[tauri::command]
-fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
+async fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
     let conn = state.db.lock().map_err(err)?;
     let opts = sync::options_from_settings(&conn, false);
     Ok(SettingsView {
@@ -630,7 +636,7 @@ fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
 }
 
 #[tauri::command]
-fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()> {
+async fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()> {
     const KEYS: &[&str] = &["ai_provider", "ai_model", "ai_key", "ai_base_url", "github_token", "osv_ecosystems", "auto_sync_hours", "ai_auto", "ai_auto_count", "vt_key", "cvedetails_key"];
     if !KEYS.contains(&key.as_str()) {
         return Err(format!("Unknown setting {key}"));
@@ -674,7 +680,7 @@ fn startup_route() -> Option<String> {
 
 /// Cached AI write-up (auto-generated after syncs or on demand).
 #[tauri::command]
-fn ai_cached(state: State<'_, AppState>, id: String) -> Res<Value> {
+async fn ai_cached(state: State<'_, AppState>, id: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     Ok(db::enrich_get(&conn, &id, "ai", i64::MAX / 2).unwrap_or(Value::Null))
 }
@@ -682,7 +688,7 @@ fn ai_cached(state: State<'_, AppState>, id: String) -> Res<Value> {
 /// The desktop's current theme (~/.config/themes/current.json), so the app
 /// follows the user's setup. Returns null when absent.
 #[tauri::command]
-fn desktop_theme() -> Value {
+async fn desktop_theme() -> Value {
     let Some(home) = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()) else {
         return Value::Null;
     };

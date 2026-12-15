@@ -967,7 +967,7 @@ pub fn enrich_put(conn: &Connection, id: &str, source: &str, body: &Value) -> Re
     Ok(())
 }
 
-#[derive(Serialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Stats {
     pub total: i64,
     pub kev: i64,
