@@ -124,6 +124,14 @@ export function parseHash() {
   const [path, qs] = h.split("?");
   return { path, query: new URLSearchParams(qs || "") };
 }
+/** Generic skeleton shown while a view's data is in flight, so navigation never shows a blank pane. */
+export function viewSkeleton() {
+  return html`<div style="padding-top:8px">
+    <div class="skeleton" style="height:40px;width:280px;margin-bottom:20px"></div>
+    <div class="skeleton" style="height:24px;width:60%;max-width:520px;margin-bottom:16px"></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px">${Array.from({ length: 6 }, () => raw('<div class="skeleton" style="height:120px"></div>'))}</div>
+  </div>`;
+}
 let renderSeq = 0;
 export async function render() {
   const { path, query } = parseHash();
@@ -136,6 +144,7 @@ export async function render() {
       const view = old.cloneNode(false);
       view.removeAttribute("style");
       old.replaceWith(view);
+      view.innerHTML = String(viewSkeleton());
       const scroller = $("#scroller");
       try {
         await r.handler({ params: m.slice(1).map(decodeURIComponent), query, view, isCurrent: () => seq === renderSeq });

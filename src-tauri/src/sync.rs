@@ -184,6 +184,10 @@ pub fn run(
         }
     }
     let _ = db::set_setting(&conn, "last_sync", &db::now());
+    // 12. Warm the view caches so the first paint after a sync is instant.
+    if !ctx.cancelled() {
+        crate::warm_caches(&conn);
+    }
     let snap = {
         let mut s = status.lock().unwrap();
         s.running = false;

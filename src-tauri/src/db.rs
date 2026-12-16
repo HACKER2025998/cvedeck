@@ -20,7 +20,7 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF;
-         PRAGMA cache_size=-64000; PRAGMA temp_store=MEMORY;",
+         PRAGMA cache_size=-64000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456;",
     )?;
     init(&conn)?;
     Ok(conn)

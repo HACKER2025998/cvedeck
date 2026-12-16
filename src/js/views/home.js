@@ -85,7 +85,12 @@ export async function home({ view, isCurrent }) {
     </div>
 
     ${data.history.length ? shelf({ key: "history", title: "Jump back in", subtitle: "Recently opened", items: data.history }) : ""}
-    ${data.shelves.map((s) => shelf(s))}
+    ${data.shelves.map((s, i) => i < 2
+      ? shelf(s)
+      : html`<div class="shelf-lazy" data-i="${i}" style="min-height:300px">
+          <div class="skeleton" style="height:26px;width:240px;margin:12px 0 14px"></div>
+          <div style="display:flex;gap:14px">${Array.from({ length: 6 }, () => raw('<div class="skeleton" style="width:192px;height:260px;flex:none"></div>'))}</div>
+        </div>`)}
   `);
 
   wireCards(view);
@@ -102,6 +107,34 @@ export async function home({ view, isCurrent }) {
       });
     }
   }
+  // Lazy shelves: build the cards only when they scroll into view, so the
+  // first paint of the home page stays light.
+  const lazy = $$(".shelf-lazy", view);
+  if (lazy.length) {
+    const io = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        io.unobserve(en.target);
+        if (!isCurrent() || !view.isConnected) { io.disconnect(); return; }
+        const s = data.shelves[+en.target.dataset.i];
+        const tmp = document.createElement("section");
+        tmp.innerHTML = String(shelf(s));
+        const el = tmp.firstElementChild;
+        en.target.replaceWith(el);
+        wireCards(el);
+        wireRows(el);
+        for (const a of $$("[data-all]", el)) {
+          a.addEventListener("click", (e) => {
+            e.preventDefault();
+            if (s.key.startsWith("cat:")) go("/c/" + s.key.slice(4));
+            else go(listHref(s.filters, s.title));
+          });
+        }
+      }
+    }, { root: $("#scroller"), rootMargin: "600px" });
+    lazy.forEach((el) => io.observe(el));
+  }
+
   const hist = $('.shelf[data-key="history"]', view);
   if (hist) for (const a of $$("[data-all]", hist)) a.onclick = (e) => { e.preventDefault(); go("/library?tab=history"); };
   carousel($("#feature", view));

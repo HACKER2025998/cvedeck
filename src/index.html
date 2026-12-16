@@ -5,15 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CVEDeck</title>
     <link rel="stylesheet" href="css/app.css" />
-    <script src="vendor/hljs/highlight.min.js"></script>
-    <script src="vendor/hljs/yaml.min.js"></script>
-    <script src="vendor/hljs/go.min.js"></script>
-    <script src="vendor/hljs/rust.min.js"></script>
-    <script src="vendor/hljs/powershell.min.js"></script>
-    <script src="vendor/hljs/dockerfile.min.js"></script>
-    <script src="vendor/hljs/nginx.min.js"></script>
-    <script src="vendor/marked.js"></script>
-    <script src="vendor/purify.js"></script>
+    <script defer src="vendor/hljs/highlight.min.js"></script>
+    <script defer src="vendor/hljs/yaml.min.js"></script>
+    <script defer src="vendor/hljs/go.min.js"></script>
+    <script defer src="vendor/hljs/rust.min.js"></script>
+    <script defer src="vendor/hljs/powershell.min.js"></script>
+    <script defer src="vendor/hljs/dockerfile.min.js"></script>
+    <script defer src="vendor/hljs/nginx.min.js"></script>
+    <script defer src="vendor/marked.js"></script>
+    <script defer src="vendor/purify.js"></script>
     <style>
       /* highlight.js colours, tuned to the app palette */
       .hljs { color: #e6e6ea; }
@@ -29,6 +29,7 @@
     </style>
   </head>
   <body>
+    <div id="splash"><b>CVEDeck</b><span class="loader"></span></div>
     <script type="module" src="js/main.js"></script>
   </body>
 </html>

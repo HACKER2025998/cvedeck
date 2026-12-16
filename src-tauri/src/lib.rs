@@ -52,7 +52,7 @@ struct CategoryView {
 
 /// Expensive aggregates are kept in the settings table, tagged with the last
 /// sync time, so a cold start shows them instantly instead of recomputing.
-fn persisted<T: Serialize + serde::de::DeserializeOwned>(conn: &Connection, key: &str, compute: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+pub(crate) fn persisted<T: Serialize + serde::de::DeserializeOwned>(conn: &Connection, key: &str, compute: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     let stamp = db::get_setting(conn, "last_sync");
     let raw = db::get_setting(conn, &format!("cache:{key}"));
     if let Ok((s, v)) = serde_json::from_str::<(String, T)>(&raw) {
@@ -116,6 +116,14 @@ fn shelf(
     })
 }
 
+/// Pre-compute the expensive view caches right after a sync, so the first UI
+/// paint once the data lands is instant instead of computing on the first click.
+pub(crate) fn warm_caches(conn: &Connection) {
+    let _ = persisted(conn, "home", || home_compute(conn));
+    let _ = persisted(conn, "category_counts", || db::category_counts(conn));
+    let _ = persisted(conn, "stats", || db::stats(conn));
+}
+
 /// Featured categories on the home page, in order.
 const HOME_CATEGORIES: &[&str] = &[
     "pwn", "web", "active-directory", "linux-privesc", "windows-privesc", "kernel", "browser",
@@ -143,7 +151,7 @@ async fn home(state: State<'_, AppState>) -> Res<Value> {
     Ok(v)
 }
 
-fn home_compute(conn: &Connection) -> anyhow::Result<Value> {
+pub(crate) fn home_compute(conn: &Connection) -> anyhow::Result<Value> {
     let conn = conn;
     let mut shelves: Vec<Shelf> = Vec::new();
     let lim = 24i64;
@@ -825,7 +833,7 @@ pub fn run() {
             if hours > 0 && stale {
                 let h = app.handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    std::thread::sleep(std::time::Duration::from_secs(12));
                     let _ = start_sync(&h, false);
                 });
             }
