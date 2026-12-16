@@ -392,9 +392,9 @@ async fn vuln(state: State<'_, AppState>, id: String) -> Res<Value> {
     let similar = match full.cwes.first() {
         Some(cwe) if cwe.starts_with("CWE-") => db::cards(
             &conn,
-            "WHERE (' ' || v.cwes || ' ') LIKE ?1 AND v.id <> ?2 AND (v.kev = 1 OR v.n_msf > 0 OR v.n_edb > 0)
+            "JOIN vuln_cwes vc ON vc.vuln_id = v.id WHERE vc.cwe = ?1 AND v.id <> ?2 AND (v.kev = 1 OR v.n_msf > 0 OR v.n_edb > 0)
              ORDER BY v.heat DESC LIMIT 16",
-            &[&format!("% {cwe} %"), &id],
+            &[&cwe.clone(), &id],
         )
         .unwrap_or_default(),
         _ => vec![],
@@ -654,7 +654,7 @@ async fn set_setting(state: State<'_, AppState>, key: String, value: String) -> 
 }
 
 #[tauri::command]
-async fn ai_explain(state: State<'_, AppState>, id: String, question: String) -> Res<String> {
+async fn ai_explain(app: tauri::AppHandle, state: State<'_, AppState>, id: String, question: String) -> Res<String> {
     let (settings, context) = {
         let conn = state.db.lock().map_err(err)?;
         let Some(ctx) = ai::context(&conn, &id) else {
@@ -662,7 +662,11 @@ async fn ai_explain(state: State<'_, AppState>, id: String, question: String) ->
         };
         (ai::settings(&conn), ctx)
     };
-    let text = ai::explain(&settings, &context, &question).await.map_err(err)?;
+    let text = ai::explain_stream(&settings, &context, &question, &|delta: String| {
+        let _ = app.emit("ai-chunk", json!({ "id": &id, "delta": delta }));
+    })
+    .await
+    .map_err(err)?;
     if question.trim().is_empty() {
         let conn = state.db.lock().map_err(err)?;
         let _ = db::enrich_put(&conn, &id, "ai", &json!({ "text": text, "model": settings.model, "provider": settings.provider, "at": db::now() }));
@@ -782,6 +786,17 @@ fn run_sync_cli(full: bool) -> i32 {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Record panics to a file so crashes are diagnosable after the fact.
+    std::panic::set_hook(Box::new(|info| {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let line = format!("{}: {}\n", chrono::Utc::now().to_rfc3339(), info);
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("crash.log"))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    }));
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--sync") {
         std::process::exit(run_sync_cli(args.iter().any(|a| a == "--full")));
@@ -815,6 +830,7 @@ pub fn run() {
             let dir = data_dir();
             std::fs::create_dir_all(&dir)?;
             let db_path = dir.join("cvedeck.db");
+            let bg_db_path = db_path.clone();
             let conn = db::open(&db_path)?;
             let last_sync = db::get_setting(&conn, "last_sync");
             let hours: i64 = db::get_setting(&conn, "auto_sync_hours").parse().unwrap_or(12);
@@ -837,6 +853,16 @@ pub fn run() {
                     let _ = start_sync(&h, false);
                 });
             }
+            // Older databases get the normalized CWE index built in the background.
+            std::thread::spawn(move || {
+                if let Ok(c) = db::open(&bg_db_path) {
+                    let n: i64 = c.query_row("SELECT COUNT(*) FROM vuln_cwes", [], |r| r.get(0)).unwrap_or(0);
+                    let v: i64 = c.query_row("SELECT COUNT(*) FROM vulns", [], |r| r.get(0)).unwrap_or(0);
+                    if n == 0 && v > 0 {
+                        let _ = db::rebuild_cwe_index(&c);
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

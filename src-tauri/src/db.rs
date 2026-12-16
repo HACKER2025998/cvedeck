@@ -91,6 +91,13 @@ pub fn init(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS ix_v_cvss  ON vulns(cvss DESC);
         CREATE INDEX IF NOT EXISTS ix_v_prod  ON vulns(vendor, product);
 
+        CREATE TABLE IF NOT EXISTS vuln_cwes (
+            vuln_id TEXT NOT NULL,
+            cwe     TEXT NOT NULL,
+            UNIQUE(vuln_id, cwe)
+        );
+        CREATE INDEX IF NOT EXISTS ix_vcw_c ON vuln_cwes(cwe);
+
         CREATE TABLE IF NOT EXISTS exploits (
             vuln_id    TEXT NOT NULL,
             source     TEXT NOT NULL,   -- exploitdb | metasploit | nuclei | github
@@ -882,6 +889,26 @@ pub fn cwe(conn: &Connection, id: i64, with_capec: usize) -> Result<Option<CweRo
 
 pub fn cwe_name(conn: &Connection, id: i64) -> Option<String> {
     conn.query_row("SELECT name FROM cwe WHERE id = ?1", params![id], |r| r.get(0)).ok()
+}
+
+/// Rebuild the normalized CWE index so "similar vulnerabilities" is an indexed
+/// join instead of a full-table LIKE scan over every row.
+pub fn rebuild_cwe_index(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM vuln_cwes", [])?;
+    conn.execute_batch("BEGIN")?;
+    {
+        let mut st = conn.prepare_cached("INSERT OR IGNORE INTO vuln_cwes (vuln_id, cwe) VALUES (?1, ?2)")?;
+        let mut rows = conn.prepare("SELECT id, cwes FROM vulns")?;
+        let it = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in it {
+            let (id, cwes) = row?;
+            for c in cwes.split_whitespace().filter(|c| c.starts_with("CWE-")) {
+                st.execute(params![id, c])?;
+            }
+        }
+    }
+    conn.execute_batch("COMMIT")?;
+    Ok(())
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> String {

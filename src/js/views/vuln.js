@@ -8,7 +8,7 @@ const topPct = (p) => {
 import { practiceBox } from "./learn.js";
 // The vulnerability page: everything known about one CVE / advisory.
 
-import { html, raw, icon, invoke, go, $, $$, esc, fmtNum, fmtDate, ago, pct, host, copy, modal, toast, openUrl, cat, store } from "../core.js";
+import { html, raw, icon, invoke, listen, go, $, $$, esc, fmtNum, fmtDate, ago, pct, host, copy, modal, toast, openUrl, cat, store } from "../core.js";
 import { cover, gradient, hueOf, sevBadge, primaryCat, shelf, wireRows, wireCards, SEV_COLOR } from "../ui.js";
 
 const MSF_RANK = { 600: "Excellent", 500: "Great", 400: "Good", 300: "Normal", 200: "Average", 100: "Low", 0: "Manual" };
@@ -620,7 +620,7 @@ const TABS = {
       <div class="box tint" style="--h:hsl(275 60% 50%)"><h3>${icon("lucide:sparkles")}AI deep dive</h3>
         <p class="desc s">A full walk-through of this vulnerability — root cause, exploitation path, detection, patch and its CTF angle — written from everything CVEDeck knows about it.
         Uses your own API key (${set?.ai_provider || "anthropic"}${set?.ai_model ? " · " + set.ai_model : ""}${set?.ai_provider === "custom" && set.ai_base_url ? " · " + set.ai_base_url : ""}). AI output can be wrong; the sources in the other tabs are authoritative.</p>
-        ${set?.ai_key_set || set?.ai_provider === "custom" ? "" : html`<p class="desc s" style="color:var(--yellow)">No API key configured yet — add one in Settings.</p>`}
+        ${!set || set.ai_key_set || set.ai_provider === "custom" ? "" : html`<p class="desc s" style="color:var(--yellow)">No API key configured yet — add one in Settings.</p>`}
         <div style="display:flex;gap:8px;margin-top:10px"><input class="input" id="v-q" placeholder="Optional: ask something specific (e.g. how would I exploit this in a CTF?)" style="flex:1">
         <button class="btn accent" id="v-ai">${icon("lucide:sparkles")}Generate</button></div></div>
       <div class="faint" id="v-ai-meta" style="font-size:12px;margin:12px 2px 6px"></div>
@@ -674,12 +674,24 @@ function after(pane, s) {
       b.innerHTML = '<span class="loader"></span> Thinking…';
       out.style.display = "block";
       out.innerHTML = '<span class="loader"></span>';
+      // Stream the write-up in as it is generated instead of waiting for the end.
+      let buf = "";
+      let pend = null;
+      const off = await listen("ai-chunk", (ev) => {
+        if (ev.payload?.id !== s.d.vuln.card.id) return;
+        buf += ev.payload.delta;
+        if (pend == null) pend = setTimeout(() => { pend = null; renderMd(buf); }, 150);
+      });
       try {
         const md = await invoke("ai_explain", { id: s.d.vuln.card.id, question: $("#v-q", pane).value });
+        if (pend != null) { clearTimeout(pend); pend = null; }
         renderMd(md);
         $("#v-ai-meta", pane).textContent = "Generated just now";
       } catch (err) {
+        if (pend != null) { clearTimeout(pend); pend = null; }
         out.innerHTML = String(html`<p style="color:var(--red)">${String(err)}</p>`);
+      } finally {
+        off();
       }
       b.disabled = false;
       b.innerHTML = String(html`${icon("lucide:sparkles")}Generate`);

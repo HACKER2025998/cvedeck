@@ -7,6 +7,8 @@
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 const SYSTEM_PROMPT: &str = "\
 You are CVEDeck's senior offensive-security analyst. You write the reference write-up for one vulnerability, \
@@ -108,11 +110,103 @@ pub async fn explain(s: &AiSettings, context: &str, question: &str) -> Result<St
     }
 }
 
+/// Like [`explain`], but streams the reply through `emit` as it arrives.
+/// Only the custom (OpenAI-compatible) provider supports SSE streaming;
+/// the others fall back to a plain call.
+pub async fn explain_stream(
+    s: &AiSettings,
+    context: &str,
+    question: &str,
+    emit: &(dyn Fn(String) + Send + Sync),
+) -> Result<String> {
+    if s.provider != "custom" {
+        return explain(s, context, question).await;
+    }
+    let user = if question.trim().is_empty() {
+        format!("Write the CVEDeck reference write-up for this vulnerability:\n\n{context}")
+    } else {
+        format!("Vulnerability entry:\n\n{context}\n\nQuestion: {question}")
+    };
+    let model = if s.model.trim().is_empty() { "local-model" } else { s.model.trim() };
+    let body = json!({
+        "model": model,
+        "stream": true,
+        "messages": [
+            { "role": "system", "content": SYSTEM_PROMPT },
+            { "role": "user", "content": user }
+        ]
+    });
+    let mut req = local_client()?.post(chat_url(&s.base_url)).json(&body);
+    if !s.key.trim().is_empty() {
+        req = req.bearer_auth(s.key.trim());
+    }
+    let mut resp = req.send().await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("Custom endpoint error ({status}): {txt}"));
+    }
+    // Parse the SSE stream line by line and forward content deltas.
+    let mut buf = String::new();
+    let mut raw = String::new();
+    let mut acc = String::new();
+    while let Some(chunk) = resp.chunk().await? {
+        let text = String::from_utf8_lossy(&chunk);
+        raw.push_str(&text);
+        buf.push_str(&text);
+        while let Some(nl) = buf.find('\n') {
+            let line: String = buf.drain(..=nl).collect();
+            let line = line.trim();
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data == "[DONE]" || data.is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    if v.get("error").is_some() {
+                        return Err(anyhow!("Custom endpoint error: {}", err_msg(&v)));
+                    }
+                    if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+                        if !t.is_empty() {
+                            acc.push_str(t);
+                            emit(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if acc.trim().is_empty() {
+        // Some servers ignore "stream": true and answer with a plain JSON body.
+        if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
+            let t = choice_text(&v);
+            if !t.trim().is_empty() {
+                emit(t.clone());
+                return Ok(t);
+            }
+            if v.get("error").is_some() {
+                return Err(anyhow!("Custom endpoint error: {}", err_msg(&v)));
+            }
+        }
+        return Err(anyhow!("The local model returned an empty answer."));
+    }
+    Ok(acc)
+}
+
+/// Shared HTTP clients so the connection/TLS pool is reused across calls.
+static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static LOCAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
 fn client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .user_agent("CVEDeck/0.2")
-        .timeout(std::time::Duration::from_secs(120))
-        .build()?)
+    Ok(CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("CVEDeck/0.2")
+                .timeout(Duration::from_secs(120))
+                .build()
+                .unwrap_or_default()
+        })
+        .clone())
 }
 
 async fn anthropic(key: &str, model: &str, user: &str) -> Result<String> {
@@ -250,10 +344,15 @@ fn chat_url(base: &str) -> String {
 
 /// Local models can be slow, and long write-ups take minutes: five minutes.
 fn local_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .user_agent("CVEDeck/0.2")
-        .timeout(std::time::Duration::from_secs(300))
-        .build()?)
+    Ok(LOCAL_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("CVEDeck/0.2")
+                .timeout(Duration::from_secs(300))
+                .build()
+                .unwrap_or_default()
+        })
+        .clone())
 }
 
 /// Text of the first choice of a chat-completions response.

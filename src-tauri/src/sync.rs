@@ -257,6 +257,9 @@ pub fn finalize(conn: &Connection, progress: &(dyn Fn(&str, &str, f64) + Send + 
          COMMIT;",
     )?;
 
+    progress(stage, "building CWE index", 0.05);
+    db::rebuild_cwe_index(conn)?;
+
     progress(stage, "ranking (KEV, EPSS, exploits, severity, recency)", 0.08);
     // heat: what a pentester / CTF player should look at first.
     conn.execute_batch(
