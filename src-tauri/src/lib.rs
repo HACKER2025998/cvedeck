@@ -36,6 +36,10 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 // ---------------------------------------------------------------------------
 // Catalog
+//
+// Every command that touches SQLite is `async`: Tauri runs async commands on
+// the tokio runtime, so heavy queries never block the GTK main thread — a sync
+// command here would freeze the UI and trigger the "is not responding" dialog.
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -48,7 +52,7 @@ struct CategoryView {
 
 /// Expensive aggregates are kept in the settings table, tagged with the last
 /// sync time, so a cold start shows them instantly instead of recomputing.
-fn persisted<T: Serialize + serde::de::DeserializeOwned>(conn: &Connection, key: &str, compute: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+pub(crate) fn persisted<T: Serialize + serde::de::DeserializeOwned>(conn: &Connection, key: &str, compute: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     let stamp = db::get_setting(conn, "last_sync");
     let raw = db::get_setting(conn, &format!("cache:{key}"));
     if let Ok((s, v)) = serde_json::from_str::<(String, T)>(&raw) {
@@ -62,7 +66,7 @@ fn persisted<T: Serialize + serde::de::DeserializeOwned>(conn: &Connection, key:
 }
 
 #[tauri::command]
-fn categories(state: State<'_, AppState>) -> Res<Vec<CategoryView>> {
+async fn categories(state: State<'_, AppState>) -> Res<Vec<CategoryView>> {
     let conn = state.db.lock().map_err(err)?;
     let counts: std::collections::HashMap<String, (i64, i64)> = persisted(&conn, "category_counts", || db::category_counts(&conn))
         .map_err(err)?
@@ -112,6 +116,14 @@ fn shelf(
     })
 }
 
+/// Pre-compute the expensive view caches right after a sync, so the first UI
+/// paint once the data lands is instant instead of computing on the first click.
+pub(crate) fn warm_caches(conn: &Connection) {
+    let _ = persisted(conn, "home", || home_compute(conn));
+    let _ = persisted(conn, "category_counts", || db::category_counts(conn));
+    let _ = persisted(conn, "stats", || db::stats(conn));
+}
+
 /// Featured categories on the home page, in order.
 const HOME_CATEGORIES: &[&str] = &[
     "pwn", "web", "active-directory", "linux-privesc", "windows-privesc", "kernel", "browser",
@@ -121,7 +133,7 @@ const HOME_CATEGORIES: &[&str] = &[
 ];
 
 #[tauri::command]
-fn home(state: State<'_, AppState>) -> Res<Value> {
+async fn home(state: State<'_, AppState>) -> Res<Value> {
     let cached = state.home_cache.lock().map_err(err)?.clone();
     let conn = state.db.lock().map_err(err)?;
     let history = db::cards(&conn, "JOIN history h ON h.vuln_id = v.id ORDER BY h.seen DESC LIMIT 8", &[]).unwrap_or_default();
@@ -139,7 +151,7 @@ fn home(state: State<'_, AppState>) -> Res<Value> {
     Ok(v)
 }
 
-fn home_compute(conn: &Connection) -> anyhow::Result<Value> {
+pub(crate) fn home_compute(conn: &Connection) -> anyhow::Result<Value> {
     let conn = conn;
     let mut shelves: Vec<Shelf> = Vec::new();
     let lim = 24i64;
@@ -191,14 +203,14 @@ fn home_compute(conn: &Connection) -> anyhow::Result<Value> {
 }
 
 #[tauri::command]
-fn list(state: State<'_, AppState>, filters: Filters, offset: i64, limit: i64) -> Res<Value> {
+async fn list(state: State<'_, AppState>, filters: Filters, offset: i64, limit: i64) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let (rows, total) = db::list(&conn, &filters, offset, limit.clamp(1, 500)).map_err(err)?;
     Ok(json!({ "rows": rows, "total": total }))
 }
 
 #[tauri::command]
-fn category(state: State<'_, AppState>, slug: String) -> Res<Value> {
+async fn category(state: State<'_, AppState>, slug: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let Some(c) = taxonomy::categories().iter().find(|c| c.slug == slug) else {
         return Err(format!("Unknown category {slug}"));
@@ -236,7 +248,7 @@ fn category(state: State<'_, AppState>, slug: String) -> Res<Value> {
 }
 
 #[tauri::command]
-fn search(state: State<'_, AppState>, query: String, filters: Filters, limit: i64) -> Res<Vec<Card>> {
+async fn search(state: State<'_, AppState>, query: String, filters: Filters, limit: i64) -> Res<Vec<Card>> {
     let conn = state.db.lock().map_err(err)?;
     db::search(&conn, &query, &filters, limit.clamp(1, 500)).map_err(err)
 }
@@ -246,7 +258,7 @@ fn search(state: State<'_, AppState>, query: String, filters: Filters, limit: i6
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn products(state: State<'_, AppState>, query: String, limit: i64) -> Res<Vec<Value>> {
+async fn products(state: State<'_, AppState>, query: String, limit: i64) -> Res<Vec<Value>> {
     let conn = state.db.lock().map_err(err)?;
     let q = query.trim().to_lowercase().replace(' ', "_");
     let mut st = conn
@@ -268,7 +280,7 @@ fn products(state: State<'_, AppState>, query: String, limit: i64) -> Res<Vec<Va
 }
 
 #[tauri::command]
-fn product(state: State<'_, AppState>, vendor: String, product: String) -> Res<Value> {
+async fn product(state: State<'_, AppState>, vendor: String, product: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let idx = versions::load(&conn, &vendor, &product).map_err(err)?;
     let table = idx.table(&conn, 600).map_err(err)?;
@@ -293,7 +305,7 @@ fn product(state: State<'_, AppState>, vendor: String, product: String) -> Res<V
 }
 
 #[tauri::command]
-fn product_version(state: State<'_, AppState>, vendor: String, product: String, version: String, filters: Filters) -> Res<Vec<Card>> {
+async fn product_version(state: State<'_, AppState>, vendor: String, product: String, version: String, filters: Filters) -> Res<Vec<Card>> {
     let conn = state.db.lock().map_err(err)?;
     let idx = versions::load(&conn, &vendor, &product).map_err(err)?;
     let ids = idx.affecting(&version);
@@ -320,7 +332,7 @@ fn product_version(state: State<'_, AppState>, vendor: String, product: String, 
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn vuln(state: State<'_, AppState>, id: String) -> Res<Value> {
+async fn vuln(state: State<'_, AppState>, id: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let Some(full) = db::vuln_full(&conn, &id).map_err(err)? else {
         return Err(format!("{id} is not in the local database yet"));
@@ -380,9 +392,9 @@ fn vuln(state: State<'_, AppState>, id: String) -> Res<Value> {
     let similar = match full.cwes.first() {
         Some(cwe) if cwe.starts_with("CWE-") => db::cards(
             &conn,
-            "WHERE (' ' || v.cwes || ' ') LIKE ?1 AND v.id <> ?2 AND (v.kev = 1 OR v.n_msf > 0 OR v.n_edb > 0)
+            "JOIN vuln_cwes vc ON vc.vuln_id = v.id WHERE vc.cwe = ?1 AND v.id <> ?2 AND (v.kev = 1 OR v.n_msf > 0 OR v.n_edb > 0)
              ORDER BY v.heat DESC LIMIT 16",
-            &[&format!("% {cwe} %"), &id],
+            &[&cwe.clone(), &id],
         )
         .unwrap_or_default(),
         _ => vec![],
@@ -489,19 +501,19 @@ async fn source_code(state: State<'_, AppState>, url: String) -> Res<String> {
 }
 
 #[tauri::command]
-fn save_note(state: State<'_, AppState>, id: String, body: String) -> Res<()> {
+async fn save_note(state: State<'_, AppState>, id: String, body: String) -> Res<()> {
     let conn = state.db.lock().map_err(err)?;
     db::save_note(&conn, &id, &body).map_err(err)
 }
 
 #[tauri::command]
-fn toggle_saved(state: State<'_, AppState>, id: String) -> Res<bool> {
+async fn toggle_saved(state: State<'_, AppState>, id: String) -> Res<bool> {
     let conn = state.db.lock().map_err(err)?;
     db::toggle_saved(&conn, &id).map_err(err)
 }
 
 #[tauri::command]
-fn library(state: State<'_, AppState>) -> Res<Value> {
+async fn library(state: State<'_, AppState>) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     let saved = db::cards(&conn, "JOIN saved s ON s.vuln_id = v.id ORDER BY s.added DESC LIMIT 1000", &[]).map_err(err)?;
     let history = db::cards(&conn, "JOIN history h ON h.vuln_id = v.id ORDER BY h.seen DESC LIMIT 200", &[]).map_err(err)?;
@@ -510,9 +522,11 @@ fn library(state: State<'_, AppState>) -> Res<Value> {
 }
 
 #[tauri::command]
-fn stats(state: State<'_, AppState>) -> Res<db::Stats> {
+async fn stats(state: State<'_, AppState>) -> Res<db::Stats> {
     let conn = state.db.lock().map_err(err)?;
-    db::stats(&conn).map_err(err)
+    // The 12 full-table COUNTs are expensive; cache them per sync so the
+    // 60-second UI refresh reads the cache instead of re-counting.
+    persisted(&conn, "stats", || db::stats(&conn)).map_err(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -577,7 +591,7 @@ fn sync_cancel(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn sync_status(state: State<'_, AppState>) -> Res<sync::Status> {
+async fn sync_status(state: State<'_, AppState>) -> Res<sync::Status> {
     Ok(state.sync.lock().map_err(err)?.clone())
 }
 
@@ -590,6 +604,7 @@ struct SettingsView {
     ai_provider: String,
     ai_model: String,
     ai_key_set: bool,
+    ai_base_url: String,
     github_token_set: bool,
     vt_key_set: bool,
     cvedetails_key_set: bool,
@@ -602,7 +617,7 @@ struct SettingsView {
 }
 
 #[tauri::command]
-fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
+async fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
     let conn = state.db.lock().map_err(err)?;
     let opts = sync::options_from_settings(&conn, false);
     Ok(SettingsView {
@@ -612,6 +627,10 @@ fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
         },
         ai_model: db::get_setting(&conn, "ai_model"),
         ai_key_set: !db::get_setting(&conn, "ai_key").is_empty(),
+        ai_base_url: {
+            let b = db::get_setting(&conn, "ai_base_url");
+            if b.trim().is_empty() { ai::DEFAULT_CUSTOM_BASE.into() } else { b }
+        },
         github_token_set: !db::get_setting(&conn, "github_token").is_empty(),
         vt_key_set: !db::get_setting(&conn, "vt_key").is_empty(),
         cvedetails_key_set: !db::get_setting(&conn, "cvedetails_key").is_empty(),
@@ -625,8 +644,8 @@ fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
 }
 
 #[tauri::command]
-fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()> {
-    const KEYS: &[&str] = &["ai_provider", "ai_model", "ai_key", "github_token", "osv_ecosystems", "auto_sync_hours", "ai_auto", "ai_auto_count", "vt_key", "cvedetails_key"];
+async fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()> {
+    const KEYS: &[&str] = &["ai_provider", "ai_model", "ai_key", "ai_base_url", "github_token", "osv_ecosystems", "auto_sync_hours", "ai_auto", "ai_auto_count", "vt_key", "cvedetails_key"];
     if !KEYS.contains(&key.as_str()) {
         return Err(format!("Unknown setting {key}"));
     }
@@ -635,18 +654,22 @@ fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()
 }
 
 #[tauri::command]
-async fn ai_explain(state: State<'_, AppState>, id: String, question: String) -> Res<String> {
-    let ((provider, key, model), context) = {
+async fn ai_explain(app: tauri::AppHandle, state: State<'_, AppState>, id: String, question: String) -> Res<String> {
+    let (settings, context) = {
         let conn = state.db.lock().map_err(err)?;
         let Some(ctx) = ai::context(&conn, &id) else {
             return Err("Unknown vulnerability".into());
         };
         (ai::settings(&conn), ctx)
     };
-    let text = ai::explain(&provider, &key, &model, &context, &question).await.map_err(err)?;
+    let text = ai::explain_stream(&settings, &context, &question, &|delta: String| {
+        let _ = app.emit("ai-chunk", json!({ "id": &id, "delta": delta }));
+    })
+    .await
+    .map_err(err)?;
     if question.trim().is_empty() {
         let conn = state.db.lock().map_err(err)?;
-        let _ = db::enrich_put(&conn, &id, "ai", &json!({ "text": text, "model": model, "provider": provider, "at": db::now() }));
+        let _ = db::enrich_put(&conn, &id, "ai", &json!({ "text": text, "model": settings.model, "provider": settings.provider, "at": db::now() }));
     }
     Ok(text)
 }
@@ -669,7 +692,7 @@ fn startup_route() -> Option<String> {
 
 /// Cached AI write-up (auto-generated after syncs or on demand).
 #[tauri::command]
-fn ai_cached(state: State<'_, AppState>, id: String) -> Res<Value> {
+async fn ai_cached(state: State<'_, AppState>, id: String) -> Res<Value> {
     let conn = state.db.lock().map_err(err)?;
     Ok(db::enrich_get(&conn, &id, "ai", i64::MAX / 2).unwrap_or(Value::Null))
 }
@@ -677,7 +700,7 @@ fn ai_cached(state: State<'_, AppState>, id: String) -> Res<Value> {
 /// The desktop's current theme (~/.config/themes/current.json), so the app
 /// follows the user's setup. Returns null when absent.
 #[tauri::command]
-fn desktop_theme() -> Value {
+async fn desktop_theme() -> Value {
     let Some(home) = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()) else {
         return Value::Null;
     };
@@ -763,6 +786,17 @@ fn run_sync_cli(full: bool) -> i32 {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Record panics to a file so crashes are diagnosable after the fact.
+    std::panic::set_hook(Box::new(|info| {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let line = format!("{}: {}\n", chrono::Utc::now().to_rfc3339(), info);
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("crash.log"))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    }));
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--sync") {
         std::process::exit(run_sync_cli(args.iter().any(|a| a == "--full")));
@@ -796,6 +830,7 @@ pub fn run() {
             let dir = data_dir();
             std::fs::create_dir_all(&dir)?;
             let db_path = dir.join("cvedeck.db");
+            let bg_db_path = db_path.clone();
             let conn = db::open(&db_path)?;
             let last_sync = db::get_setting(&conn, "last_sync");
             let hours: i64 = db::get_setting(&conn, "auto_sync_hours").parse().unwrap_or(12);
@@ -814,10 +849,20 @@ pub fn run() {
             if hours > 0 && stale {
                 let h = app.handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    std::thread::sleep(std::time::Duration::from_secs(12));
                     let _ = start_sync(&h, false);
                 });
             }
+            // Older databases get the normalized CWE index built in the background.
+            std::thread::spawn(move || {
+                if let Ok(c) = db::open(&bg_db_path) {
+                    let n: i64 = c.query_row("SELECT COUNT(*) FROM vuln_cwes", [], |r| r.get(0)).unwrap_or(0);
+                    let v: i64 = c.query_row("SELECT COUNT(*) FROM vulns", [], |r| r.get(0)).unwrap_or(0);
+                    if n == 0 && v > 0 {
+                        let _ = db::rebuild_cwe_index(&c);
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

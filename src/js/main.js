@@ -157,13 +157,14 @@ function onSync(s) {
 
 // ---------------------------------------------------------------- boot
 async function boot() {
+  const t0 = performance.now();
+  const note = (s) => console.log(`[boot ${Math.round(performance.now() - t0)}ms] ${s}`);
   await loadSprite();
   await applyTheme();
   setInterval(applyTheme, 4000);
   shell();
-  await loadCategories().catch(() => {});
-  store.settings = await invoke("get_settings").catch(() => null);
-  $("#n-cats").textContent = store.cats.length || "";
+  $("#splash")?.remove();
+  note("shell");
 
   route(/^\/home$/, home);
   route(/^\/browse$/, browse);
@@ -233,25 +234,21 @@ async function boot() {
     const v = e.target.closest("[data-id]"); if (v) return go("/v/" + v.dataset.id);
   };
   document.addEventListener("library-changed", () => libGroup === "saved" && renderLib());
-  renderLib();
 
   // sync
   $("#b-go").onclick = () => invoke("sync_start", { full: false });
   $("#top-sync").onclick = () => invoke("sync_start", { full: false });
   $("#b-full").onclick = () => confirm("Re-download everything (full NVD history and all sources)? This takes a while.") && invoke("sync_start", { full: true });
   $("#b-stop").onclick = () => invoke("sync_cancel");
-  await listen("sync", (e) => onSync(e.payload));
-  await listen("sync-done", async () => {
+  listen("sync", (e) => onSync(e.payload)).catch(() => {});
+  listen("sync-done", async () => {
     await loadCategories().catch(() => {});
     $("#n-cats").textContent = store.cats.length || "";
     await refreshStats();
     renderLib();
     const p = parseHash().path;
     if (p === "/home" || p === "/browse") { sessionStorage.setItem("keep-scroll", "1"); render(); }
-  });
-  onSync(await invoke("sync_status"));
-  await refreshStats();
-  setInterval(refreshStats, 60000);
+  }).catch(() => {});
 
   window.addEventListener("hashchange", render);
   const start = await invoke("startup_route").catch(() => null);
@@ -261,6 +258,19 @@ async function boot() {
     if (flag === "ask") toggleAsk(true);
   }
   await render();
+  note("first paint");
+
+  // Background loads: they patch the DOM on arrival instead of blocking boot,
+  // so the shell and the first view are interactive from the very first frame.
+  invoke("sync_status").then((s) => s && onSync(s)).catch(() => {});
+  refreshStats().then(() => note("stats"));
+  setInterval(refreshStats, 60000);
+  loadCategories().then(() => {
+    $("#n-cats").textContent = store.cats.length || "";
+    renderLib();
+    note("categories");
+  }).catch(() => {});
+  invoke("get_settings").then((s) => { store.settings = s; }).catch(() => {});
 }
 
 boot();

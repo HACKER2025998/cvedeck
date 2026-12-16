@@ -184,6 +184,10 @@ pub fn run(
         }
     }
     let _ = db::set_setting(&conn, "last_sync", &db::now());
+    // 12. Warm the view caches so the first paint after a sync is instant.
+    if !ctx.cancelled() {
+        crate::warm_caches(&conn);
+    }
     let snap = {
         let mut s = status.lock().unwrap();
         s.running = false;
@@ -203,8 +207,9 @@ pub fn run(
 /// Generate AI reference write-ups for the newest important vulnerabilities:
 /// fresh KEV additions, then new CVEs with a public exploit / high EPSS.
 fn ai_digest(ctx: &Ctx) -> Result<usize> {
-    let (provider, key, model) = crate::ai::settings(ctx.conn);
-    if key.is_empty() || db::get_setting(ctx.conn, "ai_auto") == "0" {
+    let s = crate::ai::settings(ctx.conn);
+    // The custom (local) provider needs no API key; the hosted ones do.
+    if (s.key.trim().is_empty() && s.provider != "custom") || db::get_setting(ctx.conn, "ai_auto") == "0" {
         return Ok(0);
     }
     let limit: i64 = db::get_setting(ctx.conn, "ai_auto_count").parse().unwrap_or(12);
@@ -226,9 +231,9 @@ fn ai_digest(ctx: &Ctx) -> Result<usize> {
         }
         ctx.report("AI write-ups", &format!("{id} ({}/{})", i + 1, ids.len()), i as f64 / ids.len().max(1) as f64);
         let Some(context) = crate::ai::context(ctx.conn, id) else { continue };
-        match ctx.rt.block_on(crate::ai::explain(&provider, &key, &model, &context, "")) {
+        match ctx.rt.block_on(crate::ai::explain(&s, &context, "")) {
             Ok(text) => {
-                db::enrich_put(ctx.conn, id, "ai", &serde_json::json!({ "text": text, "model": model, "provider": provider, "at": db::now(), "auto": true }))?;
+                db::enrich_put(ctx.conn, id, "ai", &serde_json::json!({ "text": text, "model": s.model, "provider": s.provider, "at": db::now(), "auto": true }))?;
                 n += 1;
             }
             Err(e) => return if n > 0 { Ok(n) } else { Err(e) },
@@ -251,6 +256,9 @@ pub fn finalize(conn: &Connection, progress: &(dyn Fn(&str, &str, f64) + Send + 
          UPDATE vulns SET n_pkg = x.c FROM (SELECT vuln_id, COUNT(*) c FROM packages GROUP BY vuln_id) x WHERE x.vuln_id = vulns.id;
          COMMIT;",
     )?;
+
+    progress(stage, "building CWE index", 0.05);
+    db::rebuild_cwe_index(conn)?;
 
     progress(stage, "ranking (KEV, EPSS, exploits, severity, recency)", 0.08);
     // heat: what a pentester / CTF player should look at first.
