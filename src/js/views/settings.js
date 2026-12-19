@@ -1,6 +1,6 @@
 import { html, icon, invoke, $, $$, toast, fmtNum, fmtDate, ago, store, openUrl } from "../core.js";
 
-const PROVIDERS = [["anthropic", "Anthropic (Claude)"], ["openai", "OpenAI"], ["gemini", "Google Gemini"]];
+const PROVIDERS = [["anthropic", "Anthropic (Claude)"], ["openai", "OpenAI"], ["gemini", "Google Gemini"], ["custom", "Custom (OpenAI compatible)"]];
 
 export async function settings({ view }) {
   const s = (store.settings = await invoke("get_settings"));
@@ -32,13 +32,14 @@ export async function settings({ view }) {
       <div>
         <div class="box"><h3>${icon("lucide:sparkles")}AI deep dive</h3>
           <div class="field"><label>Provider</label><select class="input" id="s-prov">${PROVIDERS.map(([v, l]) => html`<option value="${v}" ${s.ai_provider === v ? "selected" : ""}>${l}</option>`)}</select></div>
-          <div class="field"><label>Model (empty = provider default)</label><input class="input" id="s-model" value="${s.ai_model}" placeholder="claude-opus-5-5"></div>
-          <div class="field"><label>API key ${s.ai_key_set ? "— a key is saved" : ""}</label><input class="input" id="s-key" type="password" placeholder="${s.ai_key_set ? "••••••••  (leave empty to keep)" : "paste your key"}"></div>
+          <div class="field" id="s-base-wrap" style="display:${s.ai_provider === "custom" ? "" : "none"}"><label>Base URL — OpenAI-compatible server</label>
+            <input class="input" id="s-base" value="${s.ai_base_url}" placeholder="http://127.0.0.1:8080/v1"></div>
+          <div class="field"><label id="s-key-label">API key ${s.ai_key_set ? "— a key is saved" : ""}</label><input class="input" id="s-key" type="password" placeholder="${s.ai_key_set ? "••••••••  (leave empty to keep)" : "paste your key"}"></div>
           <div class="field"><label>Automatic write-ups after each sync</label>
             <div style="display:flex;gap:8px"><select class="input" id="s-aiauto" style="flex:1"><option value="1" ${s.ai_auto ? "selected" : ""}>On — new KEV entries and fresh critical / exploited CVEs</option><option value="0" ${!s.ai_auto ? "selected" : ""}>Off</option></select>
             <input class="input" id="s-aicount" type="number" min="1" max="200" value="${s.ai_auto_count}" style="width:90px" title="Max write-ups per sync"></div></div>
           <button class="btn primary" id="s-ai-save">${icon("lucide:save")}Save AI settings</button>
-          <p class="faint" style="font-size:12px;margin-top:10px">The key stays in your local database and is only sent to the provider you choose.</p>
+          <p class="faint" style="font-size:12px;margin-top:10px">The key stays in your local database and is only sent to the provider you choose. Custom needs no key — llama.cpp runs without auth unless you started it with <span class="mono">--api-key</span>.</p>
         </div>
         <div class="box"><h3>${icon("si:github")}GitHub token (optional)</h3>
           <p class="desc s">Live PoC search uses GitHub's API: 10 searches/minute without a token, 30 with one. A fine-grained token with no permissions is enough.</p>
@@ -71,8 +72,18 @@ export async function settings({ view }) {
     await invoke("set_setting", { key: "osv_ecosystems", value: on.length ? on.join(",") : "-" });
     toast("Saved — applies on the next sync");
   }));
+  const syncProv = () => {
+    const p = $("#s-prov", view).value;
+    $("#s-base-wrap", view).style.display = p === "custom" ? "" : "none";
+    $("#s-key-label", view).textContent = p === "custom"
+      ? `API key (optional — llama.cpp needs none)${s.ai_key_set ? " · a key is saved" : ""}`
+      : `API key${s.ai_key_set ? " — a key is saved" : ""}`;
+  };
+  $("#s-prov", view).onchange = syncProv;
+  syncProv();
   $("#s-ai-save", view).onclick = async () => {
     await invoke("set_setting", { key: "ai_provider", value: $("#s-prov", view).value });
+    await invoke("set_setting", { key: "ai_base_url", value: $("#s-base", view).value.trim() });
     await invoke("set_setting", { key: "ai_model", value: $("#s-model", view).value });
     const k = $("#s-key", view).value.trim();
     if (k) await invoke("set_setting", { key: "ai_key", value: k });

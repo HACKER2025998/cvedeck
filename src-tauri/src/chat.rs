@@ -149,17 +149,14 @@ fn run_tool(conn: &Connection, name: &str, input: &Value) -> Result<Value> {
 }
 
 /// Run one assistant turn. `history` is [{role, content: string}, ...] ending with the user message.
+/// Anthropic (Claude) speaks the Messages API; the custom provider speaks the
+/// OpenAI chat-completions format against your local endpoint.
 pub async fn turn(db: &Mutex<Connection>, history: Vec<Value>, step: impl Fn(&str, &Value)) -> Result<String> {
-    let (key, model) = {
+    let s = {
         let conn = db.lock().map_err(|_| anyhow!("database busy"))?;
-        let (provider, key, model) = ai::settings(&conn);
-        if provider != "anthropic" || key.is_empty() {
-            return Err(anyhow!("The assistant uses Claude: choose Anthropic and paste an API key in Settings → AI."));
-        }
-        (key, model)
+        ai::settings(&conn)
     };
-    let tools = tools();
-    let mut messages: Vec<Value> = history
+    let messages: Vec<Value> = history
         .into_iter()
         .filter(|m| (m["role"] == "user" || m["role"] == "assistant") && m["content"].as_str().is_some_and(|c| !c.trim().is_empty()))
         .map(|m| json!({ "role": m["role"], "content": m["content"] }))
@@ -167,8 +164,32 @@ pub async fn turn(db: &Mutex<Connection>, history: Vec<Value>, step: impl Fn(&st
     if messages.last().map(|m| m["role"] != "user").unwrap_or(true) {
         return Err(anyhow!("empty question"));
     }
+    match s.provider.as_str() {
+        "anthropic" => anthropic_turn(&s, messages, db, step).await,
+        "custom" => custom_turn(&s, messages, db, step).await,
+        other => Err(anyhow!(
+            "The assistant speaks the Anthropic (Claude) Messages API or a custom OpenAI-compatible endpoint — \
+             provider “{other}” is not supported here. Choose Anthropic or Custom in Settings → AI."
+        )),
+    }
+}
+
+async fn anthropic_turn(
+    s: &ai::AiSettings,
+    messages: Vec<Value>,
+    db: &Mutex<Connection>,
+    step: impl Fn(&str, &Value),
+) -> Result<String> {
+    if s.key.trim().is_empty() {
+        return Err(anyhow!(
+            "The assistant uses Claude: choose Anthropic and paste an API key in Settings → AI — \
+             or switch the provider to Custom to use your local model."
+        ));
+    }
+    let tools = tools();
+    let mut messages = messages;
     for _ in 0..10 {
-        let resp = ai::anthropic_call(&key, &model, SYSTEM, &messages, &tools).await?;
+        let resp = ai::anthropic_call(&s.key, &s.model, SYSTEM, &messages, &tools).await?;
         let content = resp["content"].clone();
         // Append the full content (thinking + tool_use blocks) unchanged.
         messages.push(json!({ "role": "assistant", "content": content }));
@@ -189,6 +210,73 @@ pub async fn turn(db: &Mutex<Connection>, history: Vec<Value>, step: impl Fn(&st
             });
         }
         messages.push(json!({ "role": "user", "content": results }));
+    }
+    Err(anyhow!("The assistant needed too many lookups; try a narrower question."))
+}
+
+/// Anthropic-style tool definitions → OpenAI function-calling format.
+fn openai_tools() -> Vec<Value> {
+    tools()
+        .iter()
+        .map(|t| json!({
+            "type": "function",
+            "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] }
+        }))
+        .collect()
+}
+
+async fn custom_turn(
+    s: &ai::AiSettings,
+    messages: Vec<Value>,
+    db: &Mutex<Connection>,
+    step: impl Fn(&str, &Value),
+) -> Result<String> {
+    let model = if s.model.trim().is_empty() { "local-model".into() } else { s.model.trim().to_string() };
+    let mut msgs = vec![json!({ "role": "system", "content": SYSTEM })];
+    msgs.extend(messages);
+    let mut defs = openai_tools();
+    for _ in 0..10 {
+        let mut body = json!({ "model": model, "messages": msgs });
+        if !defs.is_empty() {
+            body["tools"] = Value::Array(defs.clone());
+        }
+        let resp = match ai::chat_call(s, body).await {
+            Ok(v) => v,
+            // A chat template that cannot do function calling rejects the
+            // request: drop the tools and retry once before giving up.
+            Err(_) if !defs.is_empty() => {
+                defs.clear();
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let msg = resp["choices"][0]["message"].clone();
+        let calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+        if calls.is_empty() {
+            let text = msg["content"].as_str().unwrap_or("").trim().to_string();
+            if text.is_empty() {
+                return Err(anyhow!("The local model returned an empty answer."));
+            }
+            return Ok(text);
+        }
+        msgs.push(msg);
+        for c in &calls {
+            let name = c["function"]["name"].as_str().unwrap_or("").to_string();
+            let input: Value = c["function"]["arguments"]
+                .as_str()
+                .and_then(|a| serde_json::from_str(a).ok())
+                .unwrap_or_else(|| json!({}));
+            step(&name, &input);
+            let out = {
+                let conn = db.lock().map_err(|_| anyhow!("database busy"))?;
+                run_tool(&conn, &name, &input)
+            };
+            let content = match out {
+                Ok(v) => v.to_string(),
+                Err(e) => format!("tool error: {e}"),
+            };
+            msgs.push(json!({ "role": "tool", "tool_call_id": c["id"].as_str().unwrap_or(""), "content": content }));
+        }
     }
     Err(anyhow!("The assistant needed too many lookups; try a narrower question."))
 }

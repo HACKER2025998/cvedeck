@@ -44,7 +44,7 @@ CVEDeck downloads the world's public vulnerability intelligence into a local SQL
 | **Patch code** | The commit or pull request that fixed the flaw, shown as a readable diff, for 73 000+ vulnerabilities (GitHub, GitLab and the Linux kernel). Downloaded when you open it, then kept for offline use |
 | **Patch** | Fixed versions per package, vendor advisories and patch commits, CNA solutions and workarounds (cve.org), upgrade commands |
 | **Products & versions** | Pick a product (PHP, Python, MySQL, PostgreSQL, OpenSSL, Apache, nginx, Linux kernel, Windows…) and a version: every vulnerability affecting it, computed from NVD CPE ranges |
-| **AI write-ups** | Optional (Anthropic, OpenAI or Gemini key): a full write-up per vulnerability, generated automatically after each sync for new KEV and fresh critical/exploited CVEs. It only uses the data CVEDeck has collected and is labelled as AI-generated |
+| **AI write-ups** | Optional (Anthropic, OpenAI or Gemini key, or your own OpenAI-compatible server such as llama.cpp): a full write-up per vulnerability, generated automatically after each sync for new KEV and fresh critical/exploited CVEs. It only uses the data CVEDeck has collected and is labelled as AI-generated |
 | **Optional keys** | VirusTotal Intelligence (files tagged with a CVE), CVE Details API, GitHub token (higher live-search limits) |
 
 **129 categories.** They cover CTF domains (pwn, web, crypto, reverse, forensics, stego, OSINT, misc, blockchain, malware, firmware, hardware/IoT, radio/SDR, side channels, automotive, game hacking, space, mobile, telecom, cloud, containers, Active Directory, Linux/Windows/macOS privesc, ICS/SCADA, AI/ML, DevSecOps…). They also cover 45 bug classes (RCE, SQLi, NoSQLi, XSS, SSRF, SSTI, deserialization, JWT/OAuth, request smuggling, cache poisoning, UAF, type confusion, format string…) and 43 languages.
@@ -89,7 +89,7 @@ Each cover is a card with a slot cut into its side. The slot is the flaw. A gree
 
 ## Ask CVEDeck (Claude)
 
-Press `Ctrl+J`, or click **Ask** / **Ask about it** on a vulnerability. Paste an Anthropic API key in Settings → AI (the default model is `claude-opus-5-5`). The assistant answers by searching the library and reading full entries and per-version product data. It cites the CVE ids it used, and those ids are clickable. With a key set, CVEDeck also writes a reference write-up automatically after each sync for new KEV entries and fresh critical or exploited CVEs.
+Press `Ctrl+J`, or click **Ask** / **Ask about it** on a vulnerability. Paste an Anthropic API key in Settings → AI (the default model is `claude-opus-5-5`) - or pick the **Custom** provider and point it at your own OpenAI-compatible server (e.g. `llama-server` at `http://127.0.0.1:8080/v1`, no API key needed). The assistant answers by searching the library and reading full entries and per-version product data. It cites the CVE ids it used, and those ids are clickable. With a key set, CVEDeck also writes a reference write-up automatically after each sync for new KEV entries and fresh critical or exploited CVEs.
 
 ## Keyboard
 

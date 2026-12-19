@@ -653,6 +653,7 @@ struct SettingsView {
     ai_provider: String,
     ai_model: String,
     ai_key_set: bool,
+    ai_base_url: String,
     github_token_set: bool,
     vt_key_set: bool,
     cvedetails_key_set: bool,
@@ -675,6 +676,10 @@ fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
         },
         ai_model: db::get_setting(&conn, "ai_model"),
         ai_key_set: !db::get_setting(&conn, "ai_key").is_empty(),
+        ai_base_url: {
+            let b = db::get_setting(&conn, "ai_base_url");
+            if b.trim().is_empty() { ai::DEFAULT_CUSTOM_BASE.into() } else { b }
+        },
         github_token_set: !db::get_setting(&conn, "github_token").is_empty(),
         vt_key_set: !db::get_setting(&conn, "vt_key").is_empty(),
         cvedetails_key_set: !db::get_setting(&conn, "cvedetails_key").is_empty(),
@@ -689,7 +694,7 @@ fn get_settings(state: State<'_, AppState>) -> Res<SettingsView> {
 
 #[tauri::command]
 fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()> {
-    const KEYS: &[&str] = &["ai_provider", "ai_model", "ai_key", "github_token", "osv_ecosystems", "auto_sync_hours", "ai_auto", "ai_auto_count", "vt_key", "cvedetails_key"];
+    const KEYS: &[&str] = &["ai_provider", "ai_model", "ai_key", "ai_base_url", "github_token", "osv_ecosystems", "auto_sync_hours", "ai_auto", "ai_auto_count", "vt_key", "cvedetails_key"];
     if !KEYS.contains(&key.as_str()) {
         return Err(format!("Unknown setting {key}"));
     }
@@ -699,17 +704,17 @@ fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()
 
 #[tauri::command]
 async fn ai_explain(state: State<'_, AppState>, id: String, question: String) -> Res<String> {
-    let ((provider, key, model), context) = {
+    let (settings, context) = {
         let conn = state.db.lock().map_err(err)?;
         let Some(ctx) = ai::context(&conn, &id) else {
             return Err("Unknown vulnerability".into());
         };
         (ai::settings(&conn), ctx)
     };
-    let text = ai::explain(&provider, &key, &model, &context, &question).await.map_err(err)?;
+    let text = ai::explain(&settings, &context, &question).await.map_err(err)?;
     if question.trim().is_empty() {
         let conn = state.db.lock().map_err(err)?;
-        let _ = db::enrich_put(&conn, &id, "ai", &json!({ "text": text, "model": model, "provider": provider, "at": db::now() }));
+        let _ = db::enrich_put(&conn, &id, "ai", &json!({ "text": text, "model": settings.model, "provider": settings.provider, "at": db::now() }));
     }
     Ok(text)
 }

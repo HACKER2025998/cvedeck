@@ -60,25 +60,37 @@ pub fn context(conn: &rusqlite::Connection, id: &str) -> Option<String> {
     ))
 }
 
-/// Settings needed to call the model: (provider, key, model).
-pub fn settings(conn: &rusqlite::Connection) -> (String, String, String) {
+/// Everything CVEDeck needs to call the AI: provider, key, model, and — for
+/// the custom OpenAI-compatible provider — the endpoint base URL.
+#[derive(Default)]
+pub struct AiSettings {
+    pub provider: String,
+    pub key: String,
+    pub model: String,
+    pub base_url: String,
+}
+
+/// Default endpoint of the custom (OpenAI-compatible) provider: a
+/// llama.cpp-style server on this machine. Change it in Settings → AI.
+pub const DEFAULT_CUSTOM_BASE: &str = "http://127.0.0.1:8080/v1";
+
+pub fn settings(conn: &rusqlite::Connection) -> AiSettings {
     let p = crate::db::get_setting(conn, "ai_provider");
-    (
-        if p.is_empty() { "anthropic".into() } else { p },
-        crate::db::get_setting(conn, "ai_key"),
-        crate::db::get_setting(conn, "ai_model"),
-    )
+    let mut base = crate::db::get_setting(conn, "ai_base_url");
+    if base.trim().is_empty() {
+        base = DEFAULT_CUSTOM_BASE.into();
+    }
+    AiSettings {
+        provider: if p.is_empty() { "anthropic".into() } else { p },
+        key: crate::db::get_setting(conn, "ai_key"),
+        model: crate::db::get_setting(conn, "ai_model"),
+        base_url: base,
+    }
 }
 
 /// Call the selected provider and return the explanation text.
-pub async fn explain(
-    provider: &str,
-    api_key: &str,
-    model: &str,
-    context: &str,
-    question: &str,
-) -> Result<String> {
-    if api_key.trim().is_empty() {
+pub async fn explain(s: &AiSettings, context: &str, question: &str) -> Result<String> {
+    if s.provider != "custom" && s.key.trim().is_empty() {
         return Err(anyhow!("No API key set. Add one in Settings → AI."));
     }
     let user = if question.trim().is_empty() {
@@ -87,10 +99,11 @@ pub async fn explain(
         format!("Vulnerability entry:\n\n{context}\n\nQuestion: {question}")
     };
 
-    match provider {
-        "anthropic" => anthropic(api_key, model, &user).await,
-        "openai" => openai(api_key, model, &user).await,
-        "gemini" => gemini(api_key, model, &user).await,
+    match s.provider.as_str() {
+        "anthropic" => anthropic(&s.key, &s.model, &user).await,
+        "openai" => openai(&s.key, &s.model, &user).await,
+        "gemini" => gemini(&s.key, &s.model, &user).await,
+        "custom" => custom(s, &user).await,
         other => Err(anyhow!("Unknown AI provider: {other}")),
     }
 }
@@ -183,6 +196,76 @@ async fn openai(key: &str, model: &str, user: &str) -> Result<String> {
         .and_then(|t| t.as_str())
         .map(str::to_string)
         .ok_or_else(|| anyhow!("Unexpected OpenAI response"))
+}
+
+/// The custom provider: any OpenAI-compatible /chat/completions server —
+/// llama.cpp's llama-server, Ollama, LM Studio, … The API key is optional;
+/// llama.cpp servers usually run without auth.
+async fn custom(s: &AiSettings, user: &str) -> Result<String> {
+    let model = if s.model.trim().is_empty() { "local-model" } else { s.model.trim() };
+    let body = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": SYSTEM_PROMPT },
+            { "role": "user", "content": user }
+        ]
+    });
+    let v = chat_call(s, body).await?;
+    let text = choice_text(&v);
+    if text.trim().is_empty() {
+        return Err(anyhow!("The local model returned an empty answer."));
+    }
+    Ok(text)
+}
+
+/// One OpenAI-compatible chat-completions call against the custom endpoint.
+/// The base URL may carry `/v1` or the full `/chat/completions` path — both
+/// are normalised. The key is sent as a bearer token only when set.
+pub async fn chat_call(s: &AiSettings, body: Value) -> Result<Value> {
+    let url = chat_url(&s.base_url);
+    let mut req = local_client()?.post(url).json(&body);
+    if !s.key.trim().is_empty() {
+        req = req.bearer_auth(s.key.trim());
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    let v: Value = resp.json().await?;
+    if !status.is_success() || v.get("error").is_some() {
+        return Err(anyhow!("Custom endpoint error ({status}): {}", err_msg(&v)));
+    }
+    Ok(v)
+}
+
+fn chat_url(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    if b.is_empty() {
+        return format!("{DEFAULT_CUSTOM_BASE}/chat/completions");
+    }
+    if b.ends_with("/chat/completions") {
+        b.to_string()
+    } else {
+        format!("{b}/chat/completions")
+    }
+}
+
+/// Local models can be slow, and long write-ups take minutes: five minutes.
+fn local_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent("CVEDeck/0.2")
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?)
+}
+
+/// Text of the first choice of a chat-completions response.
+pub fn choice_text(v: &Value) -> String {
+    v.get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 async fn gemini(key: &str, model: &str, user: &str) -> Result<String> {

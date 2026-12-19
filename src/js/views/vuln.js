@@ -629,8 +629,8 @@ const TABS = {
     return html`<div style="max-width:980px">
       <div class="box tint" style="--h:hsl(275 60% 50%)"><h3>${icon("lucide:sparkles")}AI deep dive</h3>
         <p class="desc s">A full walk-through of this vulnerability — root cause, exploitation path, detection, patch and its CTF angle — written from everything CVEDeck knows about it.
-        Uses your own API key (${set?.ai_provider || "anthropic"}${set?.ai_model ? " · " + set.ai_model : ""}). AI output can be wrong; the sources in the other tabs are authoritative.</p>
-        ${set?.ai_key_set ? "" : html`<p class="desc s" style="color:var(--yellow)">No API key configured yet — add one in Settings.</p>`}
+        Uses your own API key (${set?.ai_provider || "anthropic"}${set?.ai_model ? " · " + set.ai_model : ""}${set?.ai_provider === "custom" && set.ai_base_url ? " · " + set.ai_base_url : ""}). AI output can be wrong; the sources in the other tabs are authoritative.</p>
+        ${set?.ai_key_set || set?.ai_provider === "custom" ? "" : html`<p class="desc s" style="color:var(--yellow)">No API key configured yet — add one in Settings.</p>`}
         <div style="display:flex;gap:8px;margin-top:10px"><input class="input" id="v-q" placeholder="Optional: ask something specific (e.g. how would I exploit this in a CTF?)" style="flex:1">
         <button class="btn accent" id="v-ai">${icon("lucide:sparkles")}Generate</button></div></div>
       <div class="faint" id="v-ai-meta" style="font-size:12px;margin:12px 2px 6px"></div>
