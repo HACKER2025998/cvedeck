@@ -73,11 +73,12 @@ git clone https://github.com/HACKER2025998/cvedeck && cd cvedeck
 
 On Windows, `install.ps1` installs Rust and the Visual Studio C++ Build Tools with winget if they are missing. It then builds the app and adds a Start menu entry. Use `install.ps1 -Release` to install the latest prebuilt release instead.
 
-On first launch CVEDeck downloads everything: roughly 1 GB of feeds and 20–40 minutes, depending on your connection. Later syncs are incremental (HTTP caching, seconds to minutes) and run automatically every 12 hours by default.
+On first launch CVEDeck downloads a ready library of about 200 MB, rebuilt every day by [GitHub Actions](.github/workflows/library.yml) and checked against its SHA-256. If it cannot be reached, CVEDeck reads every feed itself: roughly 1 GB and 20–40 minutes. Set `CVEDECK_LIBRARY_URL=off` to always do that. Later syncs are incremental (HTTP caching, seconds to minutes) and run automatically every 12 hours by default.
 
 ```bash
 cvedeck --sync          # headless sync (cron/systemd friendly)
 cvedeck --sync --full   # re-import the full NVD history
+cvedeck --snapshot DIR  # compressed copy of the library, without notes, history or keys
 cvedeck --reindex       # rebuild categories, titles and search index
 cvedeck --versions php php 8.1.2   # vulnerabilities affecting one version, in the terminal
 ```
@@ -100,6 +101,6 @@ Everything is stored locally in `~/.local/share/io.github.hacker2025998.cvedeck/
 
 ## Data sources and licences
 
-NIST NVD (public domain) · CISA KEV (public domain) · FIRST EPSS · Exploit-DB (GPLv2) · Rapid7 Metasploit (BSD) · ProjectDiscovery nuclei-templates (MIT) · nomi-sec PoC-in-GitHub · OSV.dev / GitHub Advisory Database (CC-BY 4.0) · MITRE CWE, CAPEC, ATT&CK (© MITRE, used under their terms of use) · CTID Mappings Explorer (Apache-2.0) · Vulhub (MIT) · cve.org CVE Services. Icons: Lucide (ISC), Simple Icons (CC0). Fonts: Inter, JetBrains Mono (OFL).
+NIST NVD (public domain) · CISA KEV (public domain) · FIRST EPSS · Exploit-DB (GPLv2) · Rapid7 Metasploit (BSD) · ProjectDiscovery nuclei-templates (MIT) · nomi-sec PoC-in-GitHub (CC0) · OSV.dev / GitHub Advisory Database (CC-BY 4.0) · MITRE CWE, CAPEC, ATT&CK (© MITRE, used under their terms of use) · CTID Mappings Explorer (Apache-2.0) · Vulhub (MIT) · cve.org CVE Services. Icons: Lucide (ISC), Simple Icons (CC0). Fonts: Inter, JetBrains Mono (OFL).
 
 MIT licensed.

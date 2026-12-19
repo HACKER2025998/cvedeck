@@ -6,6 +6,7 @@ mod enrich;
 mod feeds;
 mod patch;
 mod playbook;
+mod snapshot;
 mod sync;
 mod taxonomy;
 mod versions;
@@ -594,7 +595,23 @@ fn start_sync(app: &tauri::AppHandle, full: bool) -> Res<()> {
                 *t = std::time::Instant::now();
                 let _ = app2.emit("sync", s);
             };
-            if let Err(e) = sync::run(&db_path, &cache, opts, &shared, &cancel, &emit) {
+            // The window holds its own connection: close it, swap the file, reopen.
+            let swap = |staged: &std::path::Path| -> anyhow::Result<()> {
+                let st = app2.state::<AppState>();
+                {
+                    let mut live = st.db.lock().map_err(|_| anyhow::anyhow!("database lock"))?;
+                    *live = Connection::open_in_memory()?;
+                    let r = snapshot::install(staged, &db_path);
+                    *live = db::open(&db_path)?;
+                    r?;
+                }
+                if let Ok(mut h) = st.home_cache.lock() {
+                    *h = None;
+                }
+                let _ = app2.emit("sync-done", ()); // the library can be browsed from here
+                Ok(())
+            };
+            if let Err(e) = sync::run(&db_path, &cache, opts, &shared, &cancel, &emit, &swap) {
                 let mut s = shared.lock().unwrap();
                 s.running = false;
                 s.errors.push(e.to_string());
@@ -772,7 +789,7 @@ fn run_sync_cli(full: bool) -> i32 {
     }
     let db_path = dir.join("cvedeck.db");
     let opts = match db::open(&db_path) {
-        Ok(c) => sync::options_from_settings(&c, full),
+        Ok(c) => sync::Options { headless: true, ..sync::options_from_settings(&c, full) },
         Err(e) => {
             eprintln!("cvedeck: cannot open database: {e}");
             return 1;
@@ -789,7 +806,8 @@ fn run_sync_cli(full: bool) -> i32 {
             *l = (line, std::time::Instant::now());
         }
     };
-    if let Err(e) = sync::run(&db_path, &dir.join("cache"), opts, &shared, &cancel, &emit) {
+    let swap = |staged: &std::path::Path| snapshot::install(staged, &db_path);
+    if let Err(e) = sync::run(&db_path, &dir.join("cache"), opts, &shared, &cancel, &emit, &swap) {
         eprintln!("cvedeck: sync failed: {e}");
         return 1;
     }
@@ -816,6 +834,21 @@ pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--sync") {
         std::process::exit(run_sync_cli(args.iter().any(|a| a == "--full")));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--snapshot") {
+        // cvedeck --snapshot <dir>: the compressed library and its manifest
+        let Some(out) = args.get(i + 1) else {
+            eprintln!("usage: cvedeck --snapshot <dir>");
+            std::process::exit(1);
+        };
+        match snapshot::publish(&data_dir().join("cvedeck.db"), std::path::Path::new(out)) {
+            Ok(m) => println!("{}", serde_json::to_string_pretty(&m).unwrap_or_default()),
+            Err(e) => {
+                eprintln!("cvedeck: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if let Some(i) = args.iter().position(|a| a == "--versions") {
         // cvedeck --versions <vendor> <product> [version]: print the version table

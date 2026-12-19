@@ -6,7 +6,7 @@
 
 use crate::db;
 use crate::feeds::{self, Ctx};
-use crate::taxonomy;
+use crate::{snapshot, taxonomy};
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -35,6 +35,8 @@ pub struct Options {
     pub full: bool,           // download the whole NVD history
     pub force: bool,          // ignore HTTP caches
     pub osv: Vec<String>,     // OSV ecosystems to import
+    pub prebuilt: bool,       // start from the published library (nothing here yet)
+    pub headless: bool,       // always read the feeds, even after a recent copy
 }
 
 pub fn options_from_settings(conn: &Connection, force_full: bool) -> Options {
@@ -54,6 +56,8 @@ pub fn options_from_settings(conn: &Connection, force_full: bool) -> Options {
         full: force_full || empty < 1000 || !full_done,
         force: force_full,
         osv,
+        prebuilt: !force_full && empty < 1000,
+        headless: false,
     }
 }
 
@@ -61,18 +65,19 @@ pub fn options_from_settings(conn: &Connection, force_full: bool) -> Options {
 pub fn run(
     db_path: &std::path::Path,
     cache: &std::path::Path,
-    opts: Options,
+    mut opts: Options,
     status: &Shared,
     cancel: &AtomicBool,
     emit: &(dyn Fn(&Status) + Send + Sync),
+    swap: &dyn Fn(&std::path::Path) -> Result<()>,
 ) -> Result<()> {
     std::fs::create_dir_all(cache)?;
-    let conn = db::open(db_path)?;
+    let mut conn = db::open(db_path)?;
     if opts.force {
         db::clear_feed_meta(&conn)?;
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let steps = 13;
+    let steps = if opts.prebuilt { 14 } else { 13 };
     {
         let mut s = status.lock().unwrap();
         *s = Status {
@@ -98,9 +103,51 @@ pub fn run(
         };
         emit(&snap);
     };
+    let http = feeds::http_client()?;
+    let mut first_log = None;
+    if opts.prebuilt {
+        let fetched = snapshot::fetch(
+            &Ctx { rt: &rt, http: http.clone(), conn: &conn, cache: cache.to_path_buf(), force: false, progress: &progress, cancel },
+            db_path,
+        );
+        let installed = fetched.and_then(|f| {
+            let Some((staged, m)) = f else { return Ok(None) };
+            progress(snapshot::STAGE, "installing", -1.0);
+            // The swap needs every connection closed, ours included.
+            conn = Connection::open_in_memory()?;
+            let r = swap(&staged);
+            conn = db::open(db_path)?;
+            r.map(|_| Some(m))
+        });
+        match installed {
+            Ok(Some(m)) => {
+                opts.full = false;
+                first_log = Some(format!("Prebuilt library: {} vulnerabilities, synced {}", m.vulns, m.synced));
+                let recent = chrono::DateTime::parse_from_rfc3339(&m.synced)
+                    .is_ok_and(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_hours() < 24);
+                if recent && !opts.headless {
+                    // Good enough to start with: the next automatic sync adds the rest.
+                    let mut s = status.lock().unwrap();
+                    s.running = false;
+                    s.finished = db::now();
+                    s.frac = 1.0;
+                    s.stage = "Done".into();
+                    s.detail = String::new();
+                    s.log.extend(first_log);
+                    let snap = s.clone();
+                    drop(s);
+                    emit(&snap);
+                    return Ok(());
+                }
+            }
+            Ok(None) => {}
+            // Not an error for the user: the feeds give the same result, slower.
+            Err(e) => first_log = Some(format!("Prebuilt library not used ({e}): reading every feed")),
+        }
+    }
     let ctx = Ctx {
         rt: &rt,
-        http: feeds::http_client()?,
+        http,
         conn: &conn,
         cache: cache.to_path_buf(),
         force: opts.force,
@@ -123,6 +170,10 @@ pub fn run(
         };
         emit(&snap);
     };
+
+    if let Some(l) = first_log {
+        log(l);
+    }
 
     // 1. Explanation catalogs first: titles and categories use them.
     match feeds::mitre::sync(&ctx) {
