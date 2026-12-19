@@ -97,7 +97,7 @@ pub async fn explain(
 
 fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .user_agent("CVEDeck/0.2")
+        .user_agent("CVEDeck/0.3")
         .timeout(std::time::Duration::from_secs(120))
         .build()?)
 }

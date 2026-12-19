@@ -15,7 +15,7 @@ const SOURCES = [
 
 export function welcome(view) {
   view.innerHTML = String(html`<div class="welcome fade-in">
-    <div class="logo-big">${icon("lucide:shield-half")}</div>
+    <div class="logo-big">${icon("deck:mark")}</div>
     <h1 class="h-l">Building your vulnerability library</h1>
     <p class="lead" style="margin:10px auto 0">The first sync pulls the complete public record — every CVE, every known exploit,
       module, template and patch — into a local database, so everything after this is instant and works offline.

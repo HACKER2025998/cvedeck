@@ -4,7 +4,7 @@
 
 # CVEDeck
 
-**Every public vulnerability, every exploit, every patch, in one offline desktop library built for CTF players and pentesters.**
+**The flaw and its fix.** Every public vulnerability, explained from the mistake to the corrected code, in one offline desktop library for CTF players and pentesters.
 
 ![platform](https://img.shields.io/badge/platform-Linux-0b0d10?style=flat-square)
 ![tauri](https://img.shields.io/badge/built%20with-Tauri%202%20%2B%20Rust-1db954?style=flat-square)
@@ -16,11 +16,13 @@
 
 <p align="center"><img src="assets/screenshots/home.png" alt="CVEDeck home" width="100%"></p>
 
-CVEDeck downloads the world's public vulnerability intelligence into a local SQLite database (~1.5 GB, 420 000+ vulnerabilities since 1999), cross-links it, and presents it like a music app. Shelves of new and trending bugs scroll on the home page. Each category has its own page. Each vulnerability has a full page covering what it is, how it is exploited, how it is patched, the tools to test it and a lab to practise on. A built-in Claude assistant answers questions by querying that library.
+CVEDeck downloads the world's public vulnerability intelligence into a local SQLite database (~1.5 GB, 437 000+ vulnerabilities since 1999), cross-links it, and lays it out in shelves you can browse. Shelves of new and trending bugs scroll on the home page. Each category has its own page. Each vulnerability has a full page covering what it is, how it is exploited, how it is patched, the tools to test it and a lab to practise on. A built-in Claude assistant answers questions by querying that library.
 
 > **For education, CTFs and authorized testing only.**
 
 <table>
+<tr><td><img src="assets/screenshots/guide.png" alt="Guide for one vulnerability"></td><td><img src="assets/screenshots/fix.png" alt="Patch source code"></td></tr>
+<tr><td align="center"><sub>Guide: the bug, the attack, the check, the fix, in plain words</sub></td><td align="center"><sub>The real patch: vulnerable lines and corrected lines</sub></td></tr>
 <tr><td><img src="assets/screenshots/vuln.png" alt="Vulnerability page"></td><td><img src="assets/screenshots/product.png" alt="Product versions"></td></tr>
 <tr><td align="center"><sub>Every vulnerability: exploits, patch, tools, ATT&CK, timeline</sub></td><td align="center"><sub>Pick a product and a version: everything that hits it</sub></td></tr>
 <tr><td><img src="assets/screenshots/browse.png" alt="Categories"></td><td><img src="assets/screenshots/ask.png" alt="Ask CVEDeck"></td></tr>
@@ -38,6 +40,8 @@ CVEDeck downloads the world's public vulnerability intelligence into a local SQL
 | **Exploits** | Exploit-DB (source viewer with syntax highlighting, screenshots), Metasploit modules (exact `msfconsole` commands), nuclei templates (scan commands), GitHub PoCs (nomi-sec index + live search) |
 | **Practice** | Vulhub docker-compose labs per CVE (`docker compose up -d` + write-up reader), labs per category from TryHackMe, Hack The Box, PortSwigger, Root-Me, pwn.college… |
 | **Explanation** | MITRE CWE (root cause, consequences, detection, mitigations, code examples), CAPEC attack patterns, MITRE ATT&CK techniques (Enterprise/Mobile/ICS, CTID KEV mappings, detection and mitigations), 50+ bug-class primers |
+| **Guide** | One page per vulnerability that needs no background: what it is, how the bug works (vulnerable and corrected code for 34 bug classes), what an attacker needs, how to check whether you are affected, how to fix it and how to verify the fix. Copy it as Markdown. Built from the library's records, without AI |
+| **Patch code** | The commit or pull request that fixed the flaw, shown as a readable diff, for 73 000+ vulnerabilities (GitHub, GitLab and the Linux kernel). Downloaded when you open it, then kept for offline use |
 | **Patch** | Fixed versions per package, vendor advisories and patch commits, CNA solutions and workarounds (cve.org), upgrade commands |
 | **Products & versions** | Pick a product (PHP, Python, MySQL, PostgreSQL, OpenSSL, Apache, nginx, Linux kernel, Windows…) and a version: every vulnerability affecting it, computed from NVD CPE ranges |
 | **AI write-ups** | Optional (Anthropic, OpenAI or Gemini key): a full write-up per vulnerability, generated automatically after each sync for new KEV and fresh critical/exploited CVEs. It only uses the data CVEDeck has collected and is labelled as AI-generated |
@@ -78,6 +82,10 @@ cvedeck --reindex       # rebuild categories, titles and search index
 cvedeck --versions php php 8.1.2   # vulnerabilities affecting one version, in the terminal
 ```
 
+## Reading a cover
+
+Each cover is a card with a slot cut into its side. The slot is the flaw. A green piece fills it when the patch's source code is available. `KEV` marks a vulnerability exploited in real attacks.
+
 ## Ask CVEDeck (Claude)
 
 Press `Ctrl+J`, or click **Ask** / **Ask about it** on a vulnerability. Paste an Anthropic API key in Settings → AI (the default model is `claude-opus-5-5`). The assistant answers by searching the library and reading full entries and per-version product data. It cites the CVE ids it used, and those ids are clickable. With a key set, CVEDeck also writes a reference write-up automatically after each sync for new KEV entries and fresh critical or exploited CVEs.
@@ -88,7 +96,7 @@ Press `Ctrl+J`, or click **Ask** / **Ask about it** on a vulnerability. Paste an
 
 ## Privacy
 
-Everything is stored locally in `~/.local/share/io.github.hacker2025998.cvedeck/`. Only public feeds are downloaded. API keys stay in the local database and are sent only to their own service. The app follows the desktop theme in `~/.config/themes/current.json`.
+Everything is stored locally in `~/.local/share/io.github.hacker2025998.cvedeck/`. Set `CVEDECK_DATA_DIR` to keep the library in another folder or on another disk. Downloaded feeds are deleted once imported. Only public feeds are downloaded. API keys stay in the local database and are sent only to their own service. The app follows the desktop theme in `~/.config/themes/current.json`.
 
 ## Data sources and licences
 

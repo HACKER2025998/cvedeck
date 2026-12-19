@@ -31,7 +31,7 @@ use rusqlite::Connection;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const UA: &str = "CVEDeck/0.2 (open-source vulnerability library)";
+pub const UA: &str = "CVEDeck/0.3 (open-source vulnerability library)";
 
 /// Progress sink: (stage, detail, fraction 0..1 or negative for indeterminate).
 pub type Progress<'a> = &'a (dyn Fn(&str, &str, f64) + Send + Sync);
@@ -66,7 +66,9 @@ impl<'a> Ctx<'a> {
             .collect();
         let path = self.cache.join(name);
         let (etag, lm) = crate::db::feed_meta(self.conn, url);
-        let have = path.exists();
+        // The validators alone say whether it was imported: the file itself is
+        // deleted after a successful import (see `commit_meta`).
+        let have = !etag.is_empty() || !lm.is_empty();
         let url_s = url.to_string();
         let mut last_err = String::new();
         for attempt in 1..=4u64 {
@@ -127,7 +129,7 @@ impl<'a> Ctx<'a> {
                     if have && !self.force && !e.is_empty() && e == etag {
                         return Ok(None);
                     }
-                    self.pending_meta(url, &e, &l);
+                    self.pending_meta(url, &e, &l, &path);
                     return Ok(Some(path));
                 }
                 Err(e) => {
@@ -147,21 +149,23 @@ impl<'a> Ctx<'a> {
 
     /// The ETag is only recorded once the import succeeded (see `commit_meta`),
     /// so a crash mid-import makes the next sync import again.
-    fn pending_meta(&self, url: &str, etag: &str, lm: &str) {
-        PENDING.with(|p| p.borrow_mut().push((url.to_string(), etag.to_string(), lm.to_string())));
+    fn pending_meta(&self, url: &str, etag: &str, lm: &str, path: &Path) {
+        PENDING.with(|p| p.borrow_mut().push((url.to_string(), etag.to_string(), lm.to_string(), path.to_path_buf())));
     }
 
     pub fn commit_meta(&self) {
         PENDING.with(|p| {
-            for (u, e, l) in p.borrow_mut().drain(..) {
-                let _ = crate::db::set_feed_meta(self.conn, &u, &e, &l);
+            for (u, e, l, path) in p.borrow_mut().drain(..) {
+                if crate::db::set_feed_meta(self.conn, &u, &e, &l).is_ok() {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         });
     }
 }
 
 thread_local! {
-    static PENDING: std::cell::RefCell<Vec<(String, String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PENDING: std::cell::RefCell<Vec<(String, String, String, PathBuf)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn header(resp: &reqwest::Response, name: &str) -> String {

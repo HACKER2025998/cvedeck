@@ -184,6 +184,13 @@ pub fn run(
         }
     }
     let _ = db::set_setting(&conn, "last_sync", &db::now());
+    if !ctx.cancelled() {
+        clean_cache(&conn, cache);
+        let _ = conn.execute("DELETE FROM settings WHERE key = 'needs_sync'", []);
+    }
+    // A sync rewrites most of the database: fold the journal back, or it stays
+    // on disk at its peak size (about 1 GB).
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     let snap = {
         let mut s = status.lock().unwrap();
         s.running = false;
@@ -198,6 +205,20 @@ pub fn run(
     };
     emit(&snap);
     Ok(())
+}
+
+/// Feed files that were already imported (left by versions before 0.3) or that
+/// belong to an interrupted download are of no use once a sync has finished.
+fn clean_cache(conn: &Connection, cache: &std::path::Path) {
+    let imported: i64 = conn.query_row("SELECT COUNT(*) FROM feeds_meta", [], |r| r.get(0)).unwrap_or(0);
+    if imported == 0 {
+        return;
+    }
+    for e in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Generate AI reference write-ups for the newest important vulnerabilities:
@@ -324,8 +345,36 @@ pub fn finalize(conn: &Connection, progress: &(dyn Fn(&str, &str, f64) + Send + 
         }
     }
 
+    progress(stage, "linking fix commits", 0.14);
+    {
+        // Read first, then write — never write while a SELECT is open.
+        let mut found: Vec<(String, crate::patch::Fix)> = Vec::new();
+        let mut st = conn.prepare(
+            "SELECT id, refs FROM vulns WHERE refs LIKE '%/commit%' OR refs LIKE '%/pull/%' OR refs LIKE '%git.kernel.org%'",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let refs: serde_json::Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default();
+            let fixes = crate::patch::from_refs(&refs);
+            if !fixes.is_empty() {
+                let id: String = r.get(0)?;
+                found.extend(fixes.into_iter().map(|f| (id.clone(), f)));
+            }
+        }
+        conn.execute_batch("BEGIN;")?;
+        for (id, f) in &found {
+            db::add_fix(conn, id, f)?;
+        }
+        conn.execute_batch(
+            "UPDATE vulns SET n_fix = 0 WHERE n_fix <> 0;
+             UPDATE vulns SET n_fix = x.c FROM (SELECT vuln_id, COUNT(*) c FROM fixes GROUP BY vuln_id) x WHERE x.vuln_id = vulns.id;
+             COMMIT;",
+        )?;
+    }
+
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM vulns", [], |r| r.get(0))?;
     conn.execute_batch("BEGIN; DELETE FROM vuln_cats;")?;
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let mut last_rowid: i64 = 0;
     let mut done: i64 = 0;
     loop {
@@ -369,7 +418,9 @@ pub fn finalize(conn: &Connection, progress: &(dyn Fn(&str, &str, f64) + Send + 
         }
         last_rowid = chunk.last().map(|c| c.0).unwrap_or(last_rowid);
         let empty: Vec<String> = Vec::new();
-        for (_, v) in &chunk {
+        // Classification is pure CPU work: spread the chunk over the cores, then
+        // write the results from this thread only.
+        let derive = |v: &Row| {
             let cpes = primary_cpes(&v.cpes);
             let ecos: &Vec<String> = match ecosystems.get(&v.id) {
                 // A C library with bindings in 6 ecosystems is not a Rust/Go/... bug.
@@ -391,11 +442,22 @@ pub fn finalize(conn: &Connection, progress: &(dyn Fn(&str, &str, f64) + Send + 
                 kev: v.kev,
             };
             let cats = taxonomy::classify(&input);
+            let title = make_title(v.kev_name.as_str(), best_title.get(&v.id).map(|t| t.1.as_str()), &v.alt_title, &v.vendor, &v.product, &v.cwes, &cwe_names, &v.description);
+            (cats, title)
+        };
+        let part = chunk.len().div_ceil(workers);
+        let derived: Vec<_> = std::thread::scope(|s| {
+            let jobs: Vec<_> = chunk
+                .chunks(part)
+                .map(|c| s.spawn(|| c.iter().map(|(_, v)| derive(v)).collect::<Vec<_>>()))
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().expect("classifier thread")).collect()
+        });
+        for ((_, v), (cats, title)) in chunk.iter().zip(&derived) {
             for (rank, slug) in cats.iter().enumerate() {
                 conn.prepare_cached("INSERT OR IGNORE INTO vuln_cats (slug, vuln_id, rank) VALUES (?1, ?2, ?3)")?
                     .execute(params![slug, v.id, rank as i64])?;
             }
-            let title = make_title(v.kev_name.as_str(), best_title.get(&v.id).map(|t| t.1.as_str()), &v.alt_title, &v.vendor, &v.product, &v.cwes, &cwe_names, &v.description);
             conn.prepare_cached("UPDATE vulns SET cats = ?2, title = ?3 WHERE id = ?1")?
                 .execute(params![v.id, cats.join(" "), title])?;
         }
@@ -513,8 +575,15 @@ fn short_cwe(name: &str) -> String {
 }
 
 fn first_sentence(s: &str, max: usize) -> String {
-    let s = s.trim();
-    let end = s.find(". ").map(|i| i + 1).unwrap_or(s.len());
+    // Boilerplate that opens every Linux kernel CVE: the subject comes after it.
+    const KERNEL: &str = "In the Linux kernel, the following vulnerability has been resolved:";
+    let t = s.trim();
+    let s = match t.strip_prefix(KERNEL) {
+        Some(rest) => rest.trim_start().split("\n\n").next().unwrap_or(rest).trim(),
+        None => t,
+    };
+    // A kernel subject is one line, full stops included ("e.g.").
+    let end = if s.len() < t.len() { s.len() } else { s.find(". ").map_or(s.len(), |i| i + 1) };
     let mut t: String = s[..end].chars().take(max).collect();
     if s[..end].chars().count() > max {
         t.push('…');
@@ -525,6 +594,12 @@ fn first_sentence(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kernel_titles_skip_the_boilerplate() {
+        let d = "In the Linux kernel, the following vulnerability has been resolved:\n\nnet: fix leak in foo()\n\nThe foo path leaks. More.";
+        assert_eq!(first_sentence(d, 90), "net: fix leak in foo()");
+        assert_eq!(first_sentence("A flaw. Second.", 90), "A flaw.");
+    }
     #[test]
     fn cwe_short() {
         assert_eq!(short_cwe("Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"), "SQL Injection");

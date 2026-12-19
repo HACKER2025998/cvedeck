@@ -1,6 +1,6 @@
 [package]
 name = "cvedeck"
-version = "0.2.0"
+version = "0.3.0"
 description = "A Spotify-style, AI-boosted, offline-first library of real security vulnerabilities for CTF players and junior pentesters."
 authors = ["HACKER2025998"]
 edition = "2021"
